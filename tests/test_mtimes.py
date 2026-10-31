@@ -148,18 +148,12 @@ class TestUnlockedAnnexFiles:
 
 class TestCreateNestedWorktreesMtimes:
     def test_tracked_paths_keep_their_mtime(self, pipeline_ds: dict):
+        """Files in every dataset, and directories: directory() outputs read their own."""
         worktree = _add(pipeline_ds, "wt", "feat/mtimes")
 
-        for rel in ("out.txt", "results/table.csv", "code/script.py"):
+        for rel in ("out.txt", "results/table.csv", "code/script.py", "results"):
             assert os.lstat(worktree / rel).st_mtime_ns == \
                 os.lstat(pipeline_ds["super"] / rel).st_mtime_ns, rel
-
-    def test_directory_mtimes_are_copied(self, pipeline_ds: dict):
-        """Snakemake's directory() outputs read the directory's own mtime."""
-        worktree = _add(pipeline_ds, "wt", "feat/mtimes")
-
-        assert os.lstat(worktree / "results").st_mtime_ns == \
-            os.lstat(pipeline_ds["super"] / "results").st_mtime_ns
 
     def test_snakemake_touch_survives_into_the_worktree(self, pipeline_ds: dict):
         """

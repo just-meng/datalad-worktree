@@ -226,15 +226,13 @@ class TestCleanDivergenceIsMerged:
     is touched.
     """
 
-    def _diverge(self, shipping_ds: dict) -> None:
+    def test_diverged_superdataset_is_merged_keeping_both_sides(self, shipping_ds: dict):
         _run_in_worktree(shipping_ds, identical=False)
-        (shipping_ds["main"] / "notes.md").write_text("carried on working\n")
-        Dataset(str(shipping_ds["main"])).save(
+        main = shipping_ds["main"]
+        (main / "notes.md").write_text("carried on working\n")
+        Dataset(str(main)).save(
             message="unrelated superdataset work", result_renderer="disabled",
         )
-
-    def test_diverged_superdataset_is_merged(self, shipping_ds: dict):
-        self._diverge(shipping_ds)
 
         reports = _fetch(shipping_ds)
 
@@ -243,26 +241,13 @@ class TestCleanDivergenceIsMerged:
                for r in reports if r.result == WorktreeResult.FETCHED}
         assert "fast-forward" in how["derived"]
         assert "merge" in how["."]
-
-    def test_the_merge_keeps_both_sides(self, shipping_ds: dict):
-        self._diverge(shipping_ds)
-
-        _fetch(shipping_ds)
-
-        assert (shipping_ds["main"] / OUTPUT_FILE).read_bytes() == \
-            b"\x89PNG" + b"v2" * 50
-        assert (shipping_ds["main"] / "notes.md").read_text() == "carried on working\n"
-        assert not _looks_stale(shipping_ds["main"])
-
-    def test_the_gitlink_agrees_with_the_subdataset_checkout(self, shipping_ds: dict):
-        """The thing a superdataset merge can silently get wrong."""
-        self._diverge(shipping_ds)
-
-        _fetch(shipping_ds)
-
-        gitlink = _git(shipping_ds["main"], "rev-parse", "HEAD:derived").stdout.strip()
-        assert gitlink == _head(shipping_ds["main"] / "derived")
-        assert _git(shipping_ds["main"], "status", "--porcelain").stdout == ""
+        assert (main / OUTPUT_FILE).read_bytes() == b"\x89PNG" + b"v2" * 50
+        assert (main / "notes.md").read_text() == "carried on working\n"
+        assert not _looks_stale(main)
+        # what a superdataset merge can silently get wrong
+        gitlink = _git(main, "rev-parse", "HEAD:derived").stdout.strip()
+        assert gitlink == _head(main / "derived")
+        assert _git(main, "status", "--porcelain").stdout == ""
 
 
 class TestPreflightRefuses:

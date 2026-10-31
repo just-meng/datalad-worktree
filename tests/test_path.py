@@ -5,6 +5,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from datalad_worktree.cli import main
 from datalad_worktree.core import git_current_branch
 
@@ -77,18 +79,17 @@ def test_walks_up_past_repo_without_worktree(superds: dict, monkeypatch, capsys)
     assert Path(out.strip()) == wt.resolve()
 
 
-def test_unknown_branch_fails_with_empty_stdout(superds: dict, monkeypatch, capsys):
+@pytest.mark.parametrize("where, error", [
+    ("a dataset without that branch", "no worktree on branch 'runs'"),
+    ("outside any repository", "Not inside a git repository"),
+])
+def test_failure_leaves_stdout_empty(superds: dict, tmp_path: Path, monkeypatch, capsys,
+                                     where: str, error: str):
     """Nothing on stdout, so a shell `cd` gets no bogus path."""
-    exit_code, out, err = _path_of("no-such-branch", superds["super"], monkeypatch, capsys)
+    cwd = superds["super"] if where.startswith("a dataset") else tmp_path / "elsewhere"
+    cwd.mkdir(exist_ok=True)
 
-    assert exit_code == 1
-    assert out == ""
-    assert "no-such-branch" in err
+    exit_code, out, err = _path_of("runs", cwd, monkeypatch, capsys)
 
-
-def test_outside_a_repo_fails(tmp_path: Path, monkeypatch, capsys):
-    exit_code, out, err = _path_of("runs", tmp_path, monkeypatch, capsys)
-
-    assert exit_code == 1
-    assert out == ""
-    assert "Not inside a git repository" in err
+    assert (exit_code, out) == (1, "")
+    assert error in err
