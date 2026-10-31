@@ -473,7 +473,6 @@ def create_nested_worktrees(
                 rel_path=r.rel_path,
                 abs_path=r.abs_path,
                 installed=r.available,
-                depth=r.depth,
             )
             for r in recorded
         ]

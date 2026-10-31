@@ -146,41 +146,22 @@ def git_worktree_list(repo_path: Path) -> list[GitWorktreeEntry]:
     if result.returncode != 0:
         return []
 
+    # One block per worktree, blank-line separated, of "<key> <value>" lines;
+    # "bare" and "detached" have no value.
     entries: list[GitWorktreeEntry] = []
-    current: dict = {}
-
-    for line in result.stdout.splitlines():
-        if line.startswith("worktree "):
-            if current:
-                entries.append(_parse_worktree_entry(current))
-            current = {"path": line[len("worktree "):]}
-        elif line.startswith("HEAD "):
-            current["commit"] = line[len("HEAD "):]
-        elif line.startswith("branch "):
-            # "branch refs/heads/main" -> "main"
-            ref = line[len("branch "):]
-            if ref.startswith("refs/heads/"):
-                current["branch"] = ref[len("refs/heads/"):]
-            else:
-                current["branch"] = ref
-        elif line == "bare":
-            current["bare"] = True
-        elif line == "detached":
-            current["detached"] = True
-
-    if current:
-        entries.append(_parse_worktree_entry(current))
-
+    for block in result.stdout.split("\n\n"):
+        fields = {key: value for key, _, value in
+                  (line.partition(" ") for line in block.splitlines())}
+        if "worktree" not in fields:
+            continue
+        branch = fields.get("branch")
+        entries.append(GitWorktreeEntry(
+            path=Path(fields["worktree"]),
+            commit=fields.get("HEAD", ""),
+            branch=branch.removeprefix("refs/heads/") if branch else None,
+            bare="bare" in fields,
+        ))
     return entries
-
-
-def _parse_worktree_entry(data: dict) -> GitWorktreeEntry:
-    return GitWorktreeEntry(
-        path=Path(data["path"]),
-        commit=data.get("commit", ""),
-        branch=data.get("branch"),
-        bare=data.get("bare", False),
-    )
 
 
 def git_worktree_prune(repo_path: Path) -> None:
