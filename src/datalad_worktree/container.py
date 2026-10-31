@@ -44,7 +44,6 @@ FALLBACK_COMMIT_MSG = (
 )
 
 _CMDEXEC_RE = re.compile(r"^datalad\.containers\.(?P<name>.+)\.cmdexec$")
-_TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
 
 
 def find_containers(dataset_path: Path) -> dict[str, str]:
@@ -117,9 +116,9 @@ def _enable_worktree_config(worktree_path: Path) -> str:
     with more than one working tree. Returns an error message, or "".
     """
     current = git(
-        worktree_path, "config", "--local", "--get", "extensions.worktreeConfig"
+        worktree_path, "config", "--local", "--type=bool", "--get", "extensions.worktreeConfig"
     )
-    if current.returncode == 0 and current.stdout.strip().lower() in _TRUE_VALUES:
+    if current.stdout.strip() == "true":
         return ""
 
     result = git(
@@ -199,18 +198,11 @@ def configure_dataset(
             message=message,
         )
 
-    error = check_bindable(main_superds)
-    if error:
-        yield report(WorktreeResult.FAILED, error)
-        return
-
-    error = _enable_worktree_config(worktree_path)
-    if error:
-        yield report(WorktreeResult.FAILED, error)
-        return
-
-    error = _set_worktree_config(
-        worktree_path, SUBSTITUTION_KEY, bind_option(main_superds)
+    # Each step returns "" on success, so `or` stops at the first error.
+    error = (
+        check_bindable(main_superds)
+        or _enable_worktree_config(worktree_path)
+        or _set_worktree_config(worktree_path, SUBSTITUTION_KEY, bind_option(main_superds))
     )
     if error:
         yield report(WorktreeResult.FAILED, error)
