@@ -18,10 +18,9 @@ from datalad_worktree.core import (
     git,
     git_worktree_list,
     git_worktree_prune,
-    is_git_repo,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets
+from datalad_worktree.discovery import dataset_repos
 
 logger = logging.getLogger(__name__)
 
@@ -215,15 +214,10 @@ def resolve_delete_targets(
     by_path = Path(target).exists()
     worktree_root = Path(target).resolve()
 
-    # Super + installed subs, deepest first for deletion
-    datasets = [(".", superds_path)] + [
-        (s.rel_path, s.abs_path) for s in discover_subdatasets(superds_path)
-        if s.installed and is_git_repo(s.abs_path)
-    ]
-
     targets: list[DeleteTarget] = []
     skipped: list[WorktreeReport] = []
-    for dataset_path, repo_path in reversed(datasets):
+    # Deepest first, so children are deleted before their parents
+    for dataset_path, repo_path in reversed(dataset_repos(superds_path)):
         if not by_path:
             wt_path = _find_worktree_by_branch(repo_path, target)
             if wt_path is None:

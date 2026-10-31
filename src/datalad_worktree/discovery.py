@@ -9,7 +9,7 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from datalad_worktree.core import git, is_git_repo_root
+from datalad_worktree.core import git, is_git_repo, is_git_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,14 @@ def discover_subdatasets(superds_path: Path, _prefix: str = "") -> list[SubDatas
         if sub.installed:
             found += discover_subdatasets(sub.abs_path, _prefix=sub.rel_path)
     return found
+
+
+def dataset_repos(superds_path: Path) -> list[tuple[str, Path]]:
+    """``(dataset_path, repo)`` for the superdataset and each installed subdataset."""
+    return [(".", superds_path)] + [
+        (s.rel_path, s.abs_path) for s in discover_subdatasets(superds_path)
+        if s.installed and is_git_repo(s.abs_path)
+    ]
 
 
 # ── Discovery from a commit, rather than from the working tree ────────────────

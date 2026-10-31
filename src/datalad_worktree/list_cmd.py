@@ -13,10 +13,9 @@ from datalad_worktree.core import (
     GitWorktreeEntry,
     git_worktree_list,
     git_worktree_prune,
-    is_git_repo,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets
+from datalad_worktree.discovery import dataset_repos
 
 
 @dataclass
@@ -42,29 +41,10 @@ def list_nested_worktrees(
     list[DatasetWorktrees]
         One entry per dataset, each containing its worktree list.
     """
-    superds_path = validate_superds(superds_path)
-
     results: list[DatasetWorktrees] = []
-
-    # Superdataset
-    git_worktree_prune(superds_path)
-    results.append(DatasetWorktrees(
-        dataset_path=".",
-        source=superds_path,
-        worktrees=git_worktree_list(superds_path),
-    ))
-
-    # Subdatasets
-    for subds in discover_subdatasets(superds_path):
-        if not subds.installed or not is_git_repo(subds.abs_path):
-            continue
-        git_worktree_prune(subds.abs_path)
-        results.append(DatasetWorktrees(
-            dataset_path=subds.rel_path,
-            source=subds.abs_path,
-            worktrees=git_worktree_list(subds.abs_path),
-        ))
-
+    for dataset_path, repo in dataset_repos(validate_superds(superds_path)):
+        git_worktree_prune(repo)
+        results.append(DatasetWorktrees(dataset_path, repo, git_worktree_list(repo)))
     return results
 
 
