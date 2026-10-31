@@ -26,11 +26,10 @@ from __future__ import annotations
 
 import logging
 import re
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
-from datalad_worktree.core import WorktreeReport, WorktreeResult
+from datalad_worktree.core import WorktreeReport, WorktreeResult, git
 
 logger = logging.getLogger(__name__)
 
@@ -48,15 +47,6 @@ _CMDEXEC_RE = re.compile(r"^datalad\.containers\.(?P<name>.+)\.cmdexec$")
 _TRUE_VALUES = frozenset({"true", "1", "yes", "on"})
 
 
-def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run a git command in ``repo_path``."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-    )
-
-
 def find_containers(dataset_path: Path) -> dict[str, str]:
     """
     Map container name -> cmdexec, read from the dataset's ``.datalad/config``.
@@ -69,7 +59,7 @@ def find_containers(dataset_path: Path) -> dict[str, str]:
     if not config_file.is_file():
         return {}
 
-    result = _git(
+    result = git(
         dataset_path,
         "config", "-f", str(config_file),
         "--get-regexp", r"^datalad\.containers\..*\.cmdexec$",
@@ -126,13 +116,13 @@ def _enable_worktree_config(worktree_path: Path) -> str:
     Required before ``git config --worktree`` can be used on a repository
     with more than one working tree. Returns an error message, or "".
     """
-    current = _git(
+    current = git(
         worktree_path, "config", "--local", "--get", "extensions.worktreeConfig"
     )
     if current.returncode == 0 and current.stdout.strip().lower() in _TRUE_VALUES:
         return ""
 
-    result = _git(
+    result = git(
         worktree_path, "config", "--local", "extensions.worktreeConfig", "true"
     )
     if result.returncode != 0:
@@ -142,7 +132,7 @@ def _enable_worktree_config(worktree_path: Path) -> str:
 
 def _set_worktree_config(worktree_path: Path, key: str, value: str) -> str:
     """Write a worktree-scoped config value. Returns an error message, or ""."""
-    result = _git(worktree_path, "config", "--worktree", key, value)
+    result = git(worktree_path, "config", "--worktree", key, value)
     if result.returncode != 0:
         return f"could not set {key}: {result.stderr.strip()}"
     return ""
@@ -159,14 +149,14 @@ def _commit_fallback(worktree_path: Path) -> tuple[bool, str]:
     """
     config_file = worktree_path / DATALAD_CONFIG
 
-    existing = _git(
+    existing = git(
         worktree_path, "config", "-f", str(config_file), "--get", SUBSTITUTION_KEY
     )
     if existing.returncode == 0:
         return False, ""  # already defined, nothing to commit
 
     config_file.parent.mkdir(parents=True, exist_ok=True)
-    result = _git(
+    result = git(
         worktree_path, "config", "-f", str(config_file), SUBSTITUTION_KEY, ""
     )
     if result.returncode != 0:
@@ -174,7 +164,7 @@ def _commit_fallback(worktree_path: Path) -> tuple[bool, str]:
 
     # Path-limited commit: takes the working-tree state of this one file and
     # leaves anything else the user may have staged untouched.
-    commit = _git(
+    commit = git(
         worktree_path,
         "commit", "-m", FALLBACK_COMMIT_MSG, "--", str(DATALAD_CONFIG),
     )

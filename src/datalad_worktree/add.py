@@ -14,17 +14,18 @@ from datalad_worktree.container import configure_dataset
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    git,
     git_branch_checked_out_at,
     git_branch_exists,
     git_current_branch,
     git_worktree_list,
+    is_git_repo,
     validate_superds,
 )
 from datalad_worktree.discovery import (
     SubDataset,
     commit_present,
     discover_subdatasets,
-    is_git_repo,
     recorded_hierarchy,
 )
 from datalad_worktree.fetch import fast_forward_state
@@ -118,14 +119,9 @@ def _repair_annex_layout(
     false: git-annex leaves ``.git`` a file there, and annexed files are
     unlocked rather than symlinks.
     """
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["git", "-C", str(worktree), *args], capture_output=True, text=True,
-        )
-
-    if git("config", "--get", "annex.version").returncode != 0:
+    if git(worktree, "config", "--get", "annex.version").returncode != 0:
         return
-    if git("config", "--type=bool", "core.symlinks").stdout.strip() == "false":
+    if git(worktree, "config", "--type=bool", "core.symlinks").stdout.strip() == "false":
         return
     if (worktree / ".git" / "annex").is_dir():
         return
@@ -140,7 +136,7 @@ def _repair_annex_layout(
             message=message,
         )
 
-    repair = git("annex", "smudge", "--update")
+    repair = git(worktree, "annex", "smudge", "--update")
     if repair.returncode != 0 or not (worktree / ".git" / "annex").is_dir():
         detail = repair.stderr.strip() or ".git/annex still does not resolve"
         yield report(
@@ -249,11 +245,7 @@ def branch_beyond_head(repo_path: Path, branch: str) -> int | None:
     reset moves the branch pointer, so refusing on an unanswered question is
     the safe direction.
     """
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-list", "--count", f"HEAD..{branch}"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "rev-list", "--count", f"HEAD..{branch}")
     if result.returncode != 0:
         return None
     try:

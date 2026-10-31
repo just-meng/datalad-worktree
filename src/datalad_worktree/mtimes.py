@@ -54,11 +54,12 @@ from pathlib import Path, PurePosixPath
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    git,
     git_branch_checked_out_at,
     git_worktree_prune,
+    is_git_repo_root,
     validate_superds,
 )
-from datalad_worktree.discovery import is_git_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -88,15 +89,6 @@ SNAKEMAKE_METADATA = Path(".snakemake", "metadata")
 SNAKEMAKE_INCOMPLETE = Path(".snakemake", "incomplete")
 
 
-def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run a git command in ``repo_path``."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-    )
-
-
 def _tracked_entries(repo_path: Path) -> list[tuple[str, str, int, str]]:
     """
     ``(mode, oid, size, path)`` for every tracked blob at HEAD.
@@ -104,7 +96,7 @@ def _tracked_entries(repo_path: Path) -> list[tuple[str, str, int, str]]:
     ``-l`` adds the blob size, which is what lets the annex-pointer check
     below reject almost everything without reading any content.
     """
-    result = _git(repo_path, "ls-tree", "-r", "-l", "-z", "HEAD")
+    result = git(repo_path, "ls-tree", "-r", "-l", "-z", "HEAD")
     if result.returncode != 0:
         logger.debug("ls-tree failed in %s: %s", repo_path, result.stderr.strip())
         return []
@@ -226,7 +218,7 @@ def dirty_paths(repo_path: Path) -> set[str]:
     in the working tree still has the *committed* blob that the worktree
     checked out.
     """
-    result = _git(
+    result = git(
         repo_path,
         "status", "--porcelain", "-z", "-uno", "--ignore-submodules=all",
     )
@@ -463,7 +455,7 @@ def main_working_tree(worktree_path: Path) -> Path | None:
     at all, and its parent is not the subdataset. Subdatasets are therefore
     mapped by relative path against the resolved superdataset instead.
     """
-    result = _git(worktree_path, "rev-parse", "--git-common-dir")
+    result = git(worktree_path, "rev-parse", "--git-common-dir")
     if result.returncode != 0:
         return None
 

@@ -13,9 +13,10 @@ from datalad_worktree.core import (
     GitWorktreeEntry,
     git_worktree_list,
     git_worktree_prune,
+    is_git_repo,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets, is_git_repo
+from datalad_worktree.discovery import discover_subdatasets
 
 
 @dataclass

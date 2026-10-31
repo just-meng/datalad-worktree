@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import logging
 import shutil
-import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,11 +14,13 @@ from datalad_worktree.add import unmerged_worktrees
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    git,
     git_worktree_list,
     git_worktree_prune,
+    is_git_repo,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets, is_git_repo
+from datalad_worktree.discovery import discover_subdatasets
 
 logger = logging.getLogger(__name__)
 
@@ -63,13 +64,8 @@ def _worktree_kind(path: Path) -> str:
     annexed dataset git-annex replaces that file with a *symlink* to
     ``<main>/.git/worktrees/<name>``, which ``is_dir()`` follows.
     """
-    result = subprocess.run(
-        [
-            "git", "-C", str(path), "rev-parse",
-            "--path-format=absolute", "--git-dir", "--git-common-dir",
-        ],
-        capture_output=True,
-        text=True,
+    result = git(
+        path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
     )
     if result.returncode != 0:
         return "unknown"
@@ -137,10 +133,7 @@ def _git_worktree_remove(repo_path: Path, worktree_path: Path) -> str:
         # rmtree fallback below safe, so it stays.
         return f"refusing to delete {worktree_path}: it is the main working tree"
 
-    cmd = ["git", "-C", str(repo_path), "worktree", "remove", "--force",
-           str(worktree_path)]
-
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = git(repo_path, "worktree", "remove", "--force", str(worktree_path))
     if result.returncode == 0:
         return ""
 
@@ -186,12 +179,7 @@ def _git_branch_delete(repo_path: Path, branch: str, force: bool = False) -> str
     Delete a branch. Uses -d (safe) by default, -D (force) if force=True.
     Returns error message or empty string.
     """
-    flag = "-D" if force else "-d"
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "branch", flag, branch],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "branch", "-D" if force else "-d", branch)
     if result.returncode != 0:
         return result.stderr.strip()
     return ""

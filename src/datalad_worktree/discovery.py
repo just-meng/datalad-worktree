@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import configparser
 import logging
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from datalad_worktree.core import git, is_git_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -39,44 +40,6 @@ class SubDataset:
     def __repr__(self) -> str:
         status = "installed" if self.installed else "not installed"
         return f"SubDataset({self.rel_path!r}, {status}, depth={self.depth})"
-
-
-def is_git_repo(path: Path) -> bool:
-    """Check if a path is a valid git repository."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--git-dir"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
-def is_git_repo_root(path: Path) -> bool:
-    """
-    Check whether a path is the *root* of a working tree.
-
-    ``is_git_repo`` only asks whether git can find a repository from here,
-    and git walks up -- so it answers True for an empty submodule mount
-    point, reporting the enclosing superdataset. Anything that resolves one
-    dataset against another needs this stricter question.
-    """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError, NotADirectoryError):
-        return False
-
-    if result.returncode != 0:
-        return False
-    return Path(result.stdout.strip()).resolve() == path.resolve()
 
 
 def discover_subdatasets(superds_path: Path) -> list[SubDataset]:
@@ -189,11 +152,7 @@ class RecordedDataset:
 
 def _gitmodules_at(repo_path: Path, commit: str) -> list[str]:
     """Submodule paths registered in ``.gitmodules`` at ``commit``."""
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "show", f"{commit}:.gitmodules"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "show", f"{commit}:.gitmodules")
     if result.returncode != 0:
         return []  # no .gitmodules at that commit
 
@@ -222,11 +181,7 @@ def gitlink_at(repo_path: Path, commit: str, path: str) -> str | None:
     whose hash is a commit in the *other* repository. Returns None when the
     path is not registered at that commit.
     """
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-parse", f"{commit}:{path}"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "rev-parse", f"{commit}:{path}")
     if result.returncode != 0:
         return None
     return result.stdout.strip() or None
@@ -287,8 +242,4 @@ def recorded_hierarchy(
 
 def commit_present(repo_path: Path, commit: str) -> bool:
     """Whether ``commit`` is an object this repository actually has."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), "cat-file", "-e", f"{commit}^{{commit}}"],
-        capture_output=True,
-        text=True,
-    ).returncode == 0
+    return git(repo_path, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0

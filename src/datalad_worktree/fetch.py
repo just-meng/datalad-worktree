@@ -52,7 +52,6 @@ See https://github.com/just-meng/datalad-worktree/issues/21
 from __future__ import annotations
 
 import logging
-import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,10 +59,12 @@ from pathlib import Path
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    git,
     git_current_branch,
+    is_git_repo_root,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets, is_git_repo_root
+from datalad_worktree.discovery import discover_subdatasets
 from datalad_worktree.mtimes import (
     dirty_paths,
     main_working_tree,
@@ -106,15 +107,6 @@ def resolve_fetch_source(target: str | None, dataset: Path) -> Path:
     return source
 
 
-def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run a git command in ``repo_path``."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-    )
-
-
 @dataclass
 class DatasetPair:
     """One dataset, as it exists on both sides of a fetch."""
@@ -152,8 +144,8 @@ def incoming_paths(main: Path, branch: str) -> set[str]:
     changed. For a fast-forward the merge base is ``HEAD`` and the two are
     the same thing.
     """
-    base = _git(main, "merge-base", "HEAD", branch).stdout.strip() or "HEAD"
-    result = _git(main, "diff", "--name-only", "-z", f"{base}..{branch}")
+    base = git(main, "merge-base", "HEAD", branch).stdout.strip() or "HEAD"
+    result = git(main, "diff", "--name-only", "-z", f"{base}..{branch}")
     if result.returncode != 0:
         return set()
     return {path for path in result.stdout.split("\0") if path}
@@ -183,8 +175,8 @@ def fast_forward_state(main: Path, worktree: Path) -> tuple[str, str]:
     if not branch:
         return "no-branch", ""
 
-    tip = _git(worktree, "rev-parse", "HEAD")
-    head = _git(main, "rev-parse", "HEAD")
+    tip = git(worktree, "rev-parse", "HEAD")
+    head = git(main, "rev-parse", "HEAD")
     if tip.returncode != 0 or head.returncode != 0:
         return "no-branch", branch
     tip_oid, head_oid = tip.stdout.strip(), head.stdout.strip()
@@ -194,13 +186,13 @@ def fast_forward_state(main: Path, worktree: Path) -> tuple[str, str]:
 
     # Fast-forwardable exactly when the main tip is an ancestor of the
     # worktree tip: the worktree is strictly ahead.
-    if _git(main, "merge-base", "--is-ancestor", head_oid, tip_oid).returncode == 0:
+    if git(main, "merge-base", "--is-ancestor", head_oid, tip_oid).returncode == 0:
         return "ready", branch
 
     # The mirror case: the worktree is strictly behind, so it has nothing
     # this checkout lacks. Common with a `code/` subdataset that is consumed
     # in the worktree while development continues in the main checkout.
-    if _git(main, "merge-base", "--is-ancestor", tip_oid, head_oid).returncode == 0:
+    if git(main, "merge-base", "--is-ancestor", tip_oid, head_oid).returncode == 0:
         return "behind", branch
 
     return "diverged", branch
@@ -221,7 +213,7 @@ def merge_prediction(main: Path, branch: str) -> tuple[str, set[str]]:
     Returns ``("clean", set())``, ``("conflict", paths)``, or
     ``("unsupported", set())`` when git is too old to be asked (before 2.38).
     """
-    result = _git(main, "merge-tree", "--write-tree", "--name-only", "HEAD", branch)
+    result = git(main, "merge-tree", "--write-tree", "--name-only", "HEAD", branch)
     if result.returncode == 0:
         return "clean", set()
     if result.returncode != 1:
@@ -239,7 +231,7 @@ def merge_prediction(main: Path, branch: str) -> tuple[str, set[str]]:
 
 def commits_ahead(main: Path, branch: str) -> int:
     """How many commits ``branch`` carries that ``main``'s HEAD does not."""
-    result = _git(main, "rev-list", "--count", f"HEAD..{branch}")
+    result = git(main, "rev-list", "--count", f"HEAD..{branch}")
     return int(result.stdout.strip()) if result.returncode == 0 else 0
 
 
@@ -276,11 +268,11 @@ def unstaged_deletions(main: Path) -> set[str]:
     A path that is also staged differently (``MD``) is left out, since its
     index entry holds content that ``HEAD`` doesn't have.
     """
-    deleted = _git(
+    deleted = git(
         main, "diff", "--name-only", "-z", "--diff-filter=D",
         "--ignore-submodules=all",
     )
-    staged = _git(
+    staged = git(
         main, "diff", "--cached", "--name-only", "-z", "--ignore-submodules=all",
     )
     if deleted.returncode != 0 or staged.returncode != 0:
@@ -429,11 +421,11 @@ def fetch_nested_worktrees(
             continue
 
         if state == "ready":
-            merged = _git(pair.main, "merge", "--ff-only", branch)
+            merged = git(pair.main, "merge", "--ff-only", branch)
         else:
             # Divergence that merge-tree called clean. Pre-flight already
             # refused anything it predicted would conflict.
-            merged = _git(
+            merged = git(
                 pair.main, "merge", "--no-edit",
                 "-m", f"{MERGE_COMMIT_PREFIX} Merge worktree branch '{branch}'",
                 branch,
@@ -443,7 +435,7 @@ def fetch_nested_worktrees(
             # Pre-flight cleared this, so the state changed underneath us.
             # Undo any half-applied merge and stop rather than leave the
             # hierarchy part-shipped.
-            _git(pair.main, "merge", "--abort")
+            git(pair.main, "merge", "--abort")
             detail = (merged.stderr or merged.stdout).strip().replace("\n", " ")
             yield report(pair, WorktreeResult.FAILED, branch,
                          f"{how} failed: {detail[:160]}")

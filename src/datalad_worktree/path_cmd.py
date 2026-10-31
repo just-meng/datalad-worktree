@@ -5,25 +5,12 @@ Path lookup: print where a branch's worktree is, for ``cd (worktree runs)``.
 from __future__ import annotations
 
 import logging
-import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
-from datalad_worktree.core import git_worktree_list
+from datalad_worktree.core import git_worktree_list, toplevel
 
 logger = logging.getLogger(__name__)
-
-
-def _toplevel(path: Path) -> Path | None:
-    """The root of the working tree containing ``path``, or None."""
-    result = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        return None
-    return Path(result.stdout.strip()).resolve()
 
 
 def _enclosing_repos(start: Path) -> Iterator[Path]:
@@ -36,7 +23,7 @@ def _enclosing_repos(start: Path) -> Iterator[Path]:
     """
     path: Path | None = start.resolve()
     while path is not None:
-        top = _toplevel(path)
+        top = toplevel(path)
         if top is None:
             return
         yield top

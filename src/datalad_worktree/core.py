@@ -10,8 +10,6 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from pathlib import Path
 
-from datalad_worktree.discovery import is_git_repo
-
 logger = logging.getLogger(__name__)
 
 
@@ -58,6 +56,39 @@ class WorktreeReport:
     message: str = ""
 
 
+# ── Git ──────────────────────────────────────────────────────────────────────
+
+
+def git(repo_path: Path, *args: str) -> subprocess.CompletedProcess:
+    """Run a git command in ``repo_path``, capturing its output as text."""
+    return subprocess.run(
+        ["git", "-C", str(repo_path), *args], capture_output=True, text=True,
+    )
+
+
+def toplevel(path: Path) -> Path | None:
+    """The root of the working tree containing ``path``, or None."""
+    result = git(path, "rev-parse", "--show-toplevel")
+    return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
+
+
+def is_git_repo(path: Path) -> bool:
+    """Check if a path is a valid git repository."""
+    return git(path, "rev-parse", "--git-dir").returncode == 0
+
+
+def is_git_repo_root(path: Path) -> bool:
+    """
+    Check whether a path is the *root* of a working tree.
+
+    ``is_git_repo`` only asks whether git can find a repository from here,
+    and git walks up -- so it answers True for an empty submodule mount
+    point, reporting the enclosing superdataset. Anything that resolves one
+    dataset against another needs this stricter question.
+    """
+    return toplevel(path) == path.resolve()
+
+
 # ── Validation ───────────────────────────────────────────────────────────────
 
 
@@ -73,46 +104,30 @@ def validate_superds(path: Path) -> Path:
         If the path is not a git repo root.
     """
     path = path.resolve()
-
-    if not is_git_repo(path):
+    root = toplevel(path)
+    if root is None:
         raise ValueError(f"Not a git repository: {path}")
-
-    result = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-    )
-    toplevel = Path(result.stdout.strip()).resolve()
-    if toplevel != path:
+    if root != path:
         raise ValueError(
             f"Not at repository root.\n"
             f"  Given path: {path}\n"
-            f"  Repo root:  {toplevel}"
+            f"  Repo root:  {root}"
         )
 
     return path
 
 
-# ── Git helpers ──────────────────────────────────────────────────────────────
+# ── Branches and worktrees ───────────────────────────────────────────────────
 
 
 def git_branch_exists(repo_path: Path, branch: str) -> bool:
     """Check whether a branch exists in the given repository."""
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-parse", "--verify", branch],
-        capture_output=True,
-        text=True,
-    )
-    return result.returncode == 0
+    return git(repo_path, "rev-parse", "--verify", branch).returncode == 0
 
 
 def git_current_branch(repo_path: Path) -> str:
     """The branch checked out in ``repo_path``, or "" if detached."""
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "symbolic-ref", "--short", "-q", "HEAD"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "symbolic-ref", "--short", "-q", "HEAD")
     return result.stdout.strip() if result.returncode == 0 else ""
 
 
@@ -127,11 +142,7 @@ class GitWorktreeEntry:
 
 def git_worktree_list(repo_path: Path) -> list[GitWorktreeEntry]:
     """Parse `git worktree list --porcelain` for a repository."""
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "worktree", "list", "--porcelain"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "worktree", "list", "--porcelain")
     if result.returncode != 0:
         return []
 
@@ -178,11 +189,7 @@ def git_worktree_prune(repo_path: Path) -> None:
     whose directory is gone (e.g. removed with `rm -rf` instead of
     `worktree delete`).
     """
-    subprocess.run(
-        ["git", "-C", str(repo_path), "worktree", "prune"],
-        capture_output=True,
-        text=True,
-    )
+    git(repo_path, "worktree", "prune")
 
 
 def git_branch_checked_out_at(repo_path: Path, branch: str) -> Path | None:
