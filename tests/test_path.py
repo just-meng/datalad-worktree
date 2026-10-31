@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import argparse
 import subprocess
 from pathlib import Path
 
-from datalad_worktree.cli import SUBCOMMANDS, build_parser, main
+from datalad_worktree.cli import main
 from datalad_worktree.core import git_current_branch
 
 
@@ -22,16 +21,6 @@ def _add(superds: dict, branch: str, capsys) -> Path:
     assert main(["add", "-d", str(superds["super"]), branch, str(wt)]) == 0
     capsys.readouterr()
     return wt
-
-
-def test_subcommands_match_parser():
-    """A new subcommand missing from SUBCOMMANDS would be read as a branch."""
-    parser = build_parser()
-    choices = next(
-        a.choices for a in parser._actions
-        if isinstance(a, argparse._SubParsersAction)
-    )
-    assert set(choices) == SUBCOMMANDS
 
 
 def test_subcommand_name_is_not_a_branch(superds: dict, monkeypatch, capsys):

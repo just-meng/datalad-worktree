@@ -13,6 +13,7 @@ Can be invoked as:
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from datalad_worktree.core import SKIPPED_RESULTS, WorktreeReport, WorktreeResult
@@ -151,6 +152,7 @@ def build_parser():
                "in the innermost repo around the current directory, "
                "e.g. cd (worktree runs).",
     )
+    parser.set_defaults(dataset=None)  # bare `worktree` runs list
     sub = parser.add_subparsers(dest="command")
 
     # ── add ──────────────────────────────────────────────────────────────
@@ -271,60 +273,70 @@ def build_parser():
 # ─── Subcommand handlers ────────────────────────────────────────────────────
 
 
+def _error(error: Exception) -> int:
+    print(f"{C.RED}error{C.NC}  {error}", file=sys.stderr)
+    return 1
+
+
+def _drive(command: str, reports: Iterator[WorktreeReport], dry_run: bool,
+           where: Path | None) -> int:
+    """Render each report, then the summary; exit 1 if any failed."""
+    shown: list[WorktreeReport] = []
+    try:
+        for report in reports:
+            _render_report(report)
+            if report.result != WorktreeResult.STARTING:  # progress, not a result
+                shown.append(report)
+    except ValueError as e:
+        return _error(e)
+
+    print(f"\n{summary(command, shown, dry_run, where)}")
+    return 1 if any(r.result == WorktreeResult.FAILED for r in shown) else 0
+
+
 def _cmd_add(args) -> int:
     from datalad_worktree.add import create_nested_worktrees
 
-    superds_path = (args.dataset or Path.cwd()).resolve()
     worktree_path = args.worktree_path.resolve()
-
-    try:
-        reports: list[WorktreeReport] = []
-        for report in create_nested_worktrees(
-            superds_path=superds_path,
-            worktree_path=worktree_path,
-            branch=args.branch,
-            discard_unmerged=args.force,
-            follow_parent=args.follow_parent is not None,
-            at_commit=(None if args.follow_parent in (None, "HEAD")
-                       else args.follow_parent),
-            dry_run=args.dry_run,
-            configure_containers=not args.no_bindpaths,
-            preserve_mtimes=not args.no_mtimes,
-        ):
-            _render_report(report)
-            if report.result == WorktreeResult.STARTING:
-                continue  # progress indicator, not a final result
-            reports.append(report)
-    except ValueError as e:
-        print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
-        return 1
-
-    print(f"\n{summary('add', reports, args.dry_run, worktree_path)}")
-    return 1 if any(r.result == WorktreeResult.FAILED for r in reports) else 0
+    return _drive("add", create_nested_worktrees(
+        superds_path=(args.dataset or Path.cwd()).resolve(),
+        worktree_path=worktree_path,
+        branch=args.branch,
+        discard_unmerged=args.force,
+        follow_parent=args.follow_parent is not None,
+        at_commit=None if args.follow_parent in (None, "HEAD") else args.follow_parent,
+        dry_run=args.dry_run,
+        configure_containers=not args.no_bindpaths,
+        preserve_mtimes=not args.no_mtimes,
+    ), args.dry_run, worktree_path)
 
 
 def _cmd_fetch(args) -> int:
     from datalad_worktree.fetch import fetch_nested_worktrees, resolve_fetch_source
 
     main_path = (args.dataset or Path.cwd()).resolve()
-
-    reports: list[WorktreeReport] = []
     try:
         worktree_path = resolve_fetch_source(args.target, main_path)
-        for report in fetch_nested_worktrees(
-            main_path=main_path,
-            worktree_path=worktree_path,
-            dry_run=args.dry_run,
-            preserve_mtimes=not args.no_mtimes,
-        ):
-            _render_report(report)
-            reports.append(report)
     except ValueError as e:
-        print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
-        return 1
+        return _error(e)
+    return _drive("fetch", fetch_nested_worktrees(
+        main_path=main_path,
+        worktree_path=worktree_path,
+        dry_run=args.dry_run,
+        preserve_mtimes=not args.no_mtimes,
+    ), args.dry_run, worktree_path)
 
-    print(f"\n{summary('fetch', reports, args.dry_run, worktree_path)}")
-    return 1 if any(r.result == WorktreeResult.FAILED for r in reports) else 0
+
+def _cmd_delete(args) -> int:
+    from datalad_worktree.delete import delete_nested_worktrees
+
+    return _drive("delete", delete_nested_worktrees(
+        superds_path=(args.dataset or Path.cwd()).resolve(),
+        target=args.target,
+        delete_branch=not args.keep_branch,
+        force=args.force,
+        dry_run=args.dry_run,
+    ), args.dry_run, None)
 
 
 def _cmd_list(args) -> int:
@@ -335,13 +347,10 @@ def _cmd_list(args) -> int:
         listing,
     )
 
-    superds_path = (args.dataset or Path.cwd()).resolve()
-
     try:
-        results = list_nested_worktrees(superds_path)
+        results = list_nested_worktrees((args.dataset or Path.cwd()).resolve())
     except ValueError as e:
-        print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
-        return 1
+        return _error(e)
 
     entries = (
         (ds_path, wt.path, wt.branch or DETACHED_LABEL, is_main)
@@ -355,30 +364,6 @@ def _cmd_list(args) -> int:
     return 0
 
 
-def _cmd_delete(args) -> int:
-    from datalad_worktree.delete import delete_nested_worktrees
-
-    superds_path = (args.dataset or Path.cwd()).resolve()
-
-    try:
-        reports: list[WorktreeReport] = []
-        for report in delete_nested_worktrees(
-            superds_path=superds_path,
-            target=args.target,
-            delete_branch=not args.keep_branch,
-            force=args.force,
-            dry_run=args.dry_run,
-        ):
-            reports.append(report)
-            _render_report(report)
-    except ValueError as e:
-        print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
-        return 1
-
-    print(f"\n{summary('delete', reports, args.dry_run, None)}")
-    return 1 if any(r.result == WorktreeResult.FAILED for r in reports) else 0
-
-
 def _cmd_path(branch: str) -> int:
     from datalad_worktree.path_cmd import find_worktree_path
 
@@ -387,14 +372,14 @@ def _cmd_path(branch: str) -> int:
     try:
         print(find_worktree_path(branch, Path.cwd()))
     except ValueError as e:
-        print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
-        return 1
+        return _error(e)
     return 0
 
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
-SUBCOMMANDS = frozenset({"add", "list", "fetch", "delete"})
+# Also what tells a subcommand from a branch name; see main().
+_HANDLERS = {"add": _cmd_add, "list": _cmd_list, "fetch": _cmd_fetch, "delete": _cmd_delete}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -406,27 +391,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # `worktree <branch>`: a lone word that names no subcommand is a branch.
     # A branch named like a subcommand runs that subcommand instead.
-    if len(argv) == 1 and not argv[0].startswith("-") and argv[0] not in SUBCOMMANDS:
+    if len(argv) == 1 and not argv[0].startswith("-") and argv[0] not in _HANDLERS:
         return _cmd_path(argv[0])
 
-    parser = build_parser()
-    args = parser.parse_args(argv)
-
-    if args.command is None:
-        args.dataset = None
-        return _cmd_list(args)
-
-    if args.command == "add":
-        return _cmd_add(args)
-    elif args.command == "list":
-        return _cmd_list(args)
-    elif args.command == "delete":
-        return _cmd_delete(args)
-    elif args.command == "fetch":
-        return _cmd_fetch(args)
-
-    parser.print_help()
-    return 1
+    args = build_parser().parse_args(argv)
+    return _HANDLERS[args.command or "list"](args)
 
 
 if __name__ == "__main__":
