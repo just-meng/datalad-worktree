@@ -9,7 +9,7 @@ import pytest
 try:
     from datalad.interface.base import Interface
 
-    from datalad_worktree.dl_command import WorktreeAdd, WorktreeDelete
+    from datalad_worktree.dl_command import WorktreeAdd, WorktreeDelete, WorktreeList
 
     # Verify these are real DataLad Interface classes, not stubs
     HAS_DATALAD = issubclass(WorktreeAdd, Interface)
@@ -83,6 +83,31 @@ class TestWorktreeAdd:
         assert not wt_path.exists()
 
 
+def _shown(monkeypatch) -> list[str]:
+    """Collect what the DataLad renderers print."""
+    from types import SimpleNamespace
+
+    from datalad_worktree import dl_command
+
+    shown: list[str] = []
+    monkeypatch.setattr(dl_command, "ui", SimpleNamespace(message=shown.append))
+    return shown
+
+
+def test_list_shows_each_worktree(superds: dict, monkeypatch):
+    wt = superds["wt_location"] / "dl-list"
+    _call_interface(WorktreeAdd, worktree_path=str(wt), branch="feat/list",
+                    dataset=str(superds["super"]))
+    results = _call_interface(WorktreeList, dataset=str(superds["super"]))
+
+    shown = _shown(monkeypatch)
+    WorktreeList.custom_result_summary_renderer(results)
+
+    assert "feat/list" in shown
+    for rel in (".", "sub-01", "sub-01/derivatives", "sub-02"):
+        assert any(line.endswith(str(wt / rel)) for line in shown), rel
+
+
 class TestWorktreeDelete:
     def _setup_worktrees(self, superds, name, branch):
         _call_interface(
@@ -124,10 +149,6 @@ def test_dry_run_summary_counts_each_dataset_once(superds: dict, monkeypatch, cl
     Over an existing worktree, `add -n` also reports replacing it, and
     `delete -n` also reports deleting each branch; neither is a worktree.
     """
-    from types import SimpleNamespace
-
-    from datalad_worktree import dl_command
-
     wt = superds["wt_location"] / "runs"
     _call_interface(WorktreeAdd, worktree_path=str(wt), branch="runs",
                     dataset=str(superds["super"]))
@@ -136,8 +157,7 @@ def test_dry_run_summary_counts_each_dataset_once(superds: dict, monkeypatch, cl
     results = _call_interface(cls, dataset=str(superds["super"]), dry_run=True,
                               **target)
 
-    shown: list[str] = []
-    monkeypatch.setattr(dl_command, "ui", SimpleNamespace(message=shown.append))
+    shown = _shown(monkeypatch)
     cls.custom_result_summary_renderer(results)
 
     verb = "created" if cls is WorktreeAdd else "deleted"

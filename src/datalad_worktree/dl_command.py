@@ -241,7 +241,7 @@ try:
             from datalad_worktree.list_cmd import DETACHED_LABEL, listing
 
             entries = (
-                (res.get("dataset_path", "."), res.get("path", ""),
+                (res.get("dataset_path", "."), Path(res.get("path", "")),
                  res.get("branch", "") or DETACHED_LABEL, res.get("is_main", False))
                 for res in results
                 if res.get("action") == "worktree-list"
