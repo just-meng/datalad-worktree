@@ -21,6 +21,24 @@ try:
     from datalad.support.param import Parameter
     from datalad.ui import ui
 
+    def _summary(command: str, results) -> str:
+        """``cli.summary`` over the reports these result dicts were made from."""
+        from datalad_worktree.cli import summary
+        from datalad_worktree.core import WorktreeReport, WorktreeResult
+
+        mine = [r for r in results if r.get("action") == f"worktree-{command}"]
+        reports = [
+            WorktreeReport(
+                dataset_path=r.get("dataset_path", "."), source=Path(r.get("source", "")),
+                destination=Path(r.get("path", "")), result=WorktreeResult[r["result"]],
+                branch=r.get("branch", ""), message=r.get("message") or "",
+            )
+            for r in mine
+        ]
+        dry_run = any(r.get("dry_run") for r in mine)
+        where = next((r["worktree_root"] for r in mine if r.get("worktree_root")), None)
+        return summary(command, reports, dry_run, where)
+
     # ── worktree-add ─────────────────────────────────────────────────────
 
     @build_doc
@@ -54,7 +72,7 @@ try:
             dest = res.get("path", "")
             label = res.get("dataset_path", "") or "."
             skip_reason = res.get("skip_reason", "")
-            dry_run = res.get("dry_run", False)
+            dry_run = res.get("result") == "SKIPPED_DRY_RUN"
 
             if res.get("container_config"):
                 ui.message("{} {} ({})".format(
@@ -96,37 +114,7 @@ try:
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            worktree_root = None
-            created = 0
-            skipped = 0
-            dry_run_count = 0
-            is_dry_run = False
-            for res in results:
-                if res.get("action") != "worktree-add":
-                    continue
-                if worktree_root is None and res.get("worktree_root"):
-                    worktree_root = res["worktree_root"]
-                if res.get("dry_run"):
-                    is_dry_run = True
-                if (res.get("container") or res.get("mtimes")
-                        or res.get("annex_repaired")):
-                    continue  # not a worktree, don't count it as one
-                if res.get("status") == "ok":
-                    created += 1
-                if res.get("status") == "notneeded":
-                    if res.get("dry_run"):
-                        dry_run_count += 1
-                    else:
-                        skipped += 1
-
-            if worktree_root:
-                if is_dry_run:
-                    parts = [f"{dry_run_count} would be created"]
-                else:
-                    parts = [f"{created} created"]
-                if skipped:
-                    parts.append(f"{skipped} skipped")
-                ui.message(f"{', '.join(parts)} at {worktree_root}")
+            ui.message(_summary("add", results))
 
         _params_ = dict(
             branch=Parameter(
@@ -260,7 +248,8 @@ try:
                     dataset_path=report.dataset_path,
                     branch=report.branch,
                     skip_reason=skip_reason,
-                    dry_run=report.result == WorktreeResult.SKIPPED_DRY_RUN,
+                    result=report.result.name,
+                    dry_run=dry_run,
                     container_config=report.result == WorktreeResult.CONFIGURED,
                     mtimes=report.result == WorktreeResult.MTIMES_SYNCED,
                     annex_repaired=report.result == WorktreeResult.ANNEX_REPAIRED,
@@ -435,19 +424,7 @@ try:
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            deleted = 0
-            skipped = 0
-            for res in results:
-                if res.get("action") != "worktree-delete":
-                    continue
-                if res.get("status") == "ok" and not res.get("branch_deleted"):
-                    deleted += 1
-                elif res.get("status") == "notneeded":
-                    skipped += 1
-            parts = [f"{deleted} deleted"]
-            if skipped:
-                parts.append(f"{skipped} skipped")
-            ui.message(", ".join(parts))
+            ui.message(_summary("delete", results))
 
         _params_ = dict(
             target=Parameter(
@@ -528,7 +505,8 @@ try:
                     dataset_path=report.dataset_path,
                     branch=report.branch,
                     branch_deleted=report.result == WorktreeResult.DELETED_BRANCH,
-                    dry_run=report.result == WorktreeResult.SKIPPED_DRY_RUN,
+                    result=report.result.name,
+                    dry_run=dry_run,
                     type="dataset",
                 )
 
@@ -586,12 +564,7 @@ try:
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            fetched = sum(
-                1 for res in results
-                if res.get("action") == "worktree-fetch"
-                and res.get("status") == "ok" and not res.get("mtimes")
-            )
-            ui.message(f"{fetched} datasets fetched")
+            ui.message(_summary("fetch", results))
 
         _params_ = dict(
             target=Parameter(
@@ -655,6 +628,9 @@ try:
                     dataset_path=report.dataset_path,
                     branch=report.branch,
                     mtimes=report.result == WorktreeResult.MTIMES_SYNCED,
+                    result=report.result.name,
+                    dry_run=dry_run,
+                    worktree_root=str(worktree_root),
                     type="dataset",
                 )
 

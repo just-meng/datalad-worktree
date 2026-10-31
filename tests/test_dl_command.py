@@ -111,3 +111,31 @@ class TestWorktreeDelete:
             assert "dataset_path" in res
             assert res["type"] == "dataset"
 
+
+
+@pytest.mark.parametrize("cls", [WorktreeAdd, WorktreeDelete], ids=["add", "delete"])
+def test_dry_run_summary_counts_each_dataset_once(superds: dict, monkeypatch, cls):
+    """
+    The summary counts worktrees, as the CLI's does.
+
+    Over an existing worktree, `add -n` also reports replacing it, and
+    `delete -n` also reports deleting each branch; neither is a worktree.
+    """
+    from types import SimpleNamespace
+
+    from datalad_worktree import dl_command
+
+    wt = superds["wt_location"] / "runs"
+    _call_interface(WorktreeAdd, worktree_path=str(wt), branch="runs",
+                    dataset=str(superds["super"]))
+    target = (dict(worktree_path=str(wt), branch="runs") if cls is WorktreeAdd
+              else dict(target="runs"))
+    results = _call_interface(cls, dataset=str(superds["super"]), dry_run=True,
+                              **target)
+
+    shown: list[str] = []
+    monkeypatch.setattr(dl_command, "ui", SimpleNamespace(message=shown.append))
+    cls.custom_result_summary_renderer(results)
+
+    verb = "created" if cls is WorktreeAdd else "deleted"
+    assert shown[-1].startswith(f"4 would be {verb}"), shown

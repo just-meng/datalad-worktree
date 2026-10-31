@@ -98,6 +98,38 @@ def _render_report(report: WorktreeReport) -> None:
         print(f"{C.RED}error{C.NC}  {label}: {report.message}", file=sys.stderr)
 
 
+def summary(
+    command: str, reports: list[WorktreeReport], dry_run: bool, where: Path | None,
+) -> str:
+    """
+    The closing line of ``add``, ``delete`` or ``fetch``, for both front-ends.
+
+    Counts worktrees, so a dry run's "would replace" and "would delete branch"
+    reports, which describe a worktree already counted, are left out.
+    """
+    def count(*results: WorktreeResult, message: str | None = None) -> int:
+        return sum(r.result in results and message in (None, r.message) for r in reports)
+
+    if command == "fetch":
+        return (f"{count(WorktreeResult.FETCHED)} fetched, "
+                f"{count(WorktreeResult.FAILED)} failed from {where}")
+
+    if command == "add":
+        verb, done = "created", WorktreeResult.CREATED
+        skips = (WorktreeResult.SKIPPED_NOT_INSTALLED, WorktreeResult.SKIPPED_NOT_GIT_REPO)
+    else:
+        verb, done = "deleted", WorktreeResult.DELETED
+        skips = (WorktreeResult.SKIPPED_NO_WORKTREE,)
+    if dry_run:
+        line = f"{count(WorktreeResult.SKIPPED_DRY_RUN, message=f'would {verb[:-1]}')} " \
+               f"would be {verb}"
+    else:
+        line = f"{count(done)} {verb}"
+    if skipped := count(*skips):
+        line += f", {skipped} skipped"
+    return line + (f" at {where}" if where else "")
+
+
 # ─── Parser ──────────────────────────────────────────────────────────────────
 
 
@@ -239,8 +271,6 @@ def _cmd_add(args) -> int:
 
     try:
         reports: list[WorktreeReport] = []
-        created = 0
-        skipped = 0
         for report in create_nested_worktrees(
             superds_path=superds_path,
             worktree_path=worktree_path,
@@ -257,37 +287,12 @@ def _cmd_add(args) -> int:
             if report.result == WorktreeResult.STARTING:
                 continue  # progress indicator, not a final result
             reports.append(report)
-            if report.result in (
-                WorktreeResult.CREATED,
-            ):
-                created += 1
-            elif report.result in (
-                WorktreeResult.SKIPPED_NOT_INSTALLED,
-                WorktreeResult.SKIPPED_NOT_GIT_REPO,
-            ):
-                skipped += 1
     except ValueError as e:
         print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
         return 1
 
-    has_failures = any(r.result == WorktreeResult.FAILED for r in reports)
-
-    if args.dry_run:
-        would_create = sum(
-            1 for r in reports if r.result == WorktreeResult.SKIPPED_DRY_RUN
-            and r.message.startswith("would create")
-        )
-        parts = [f"{would_create} would be created"]
-        if skipped:
-            parts.append(f"{skipped} skipped")
-        print(f"\n{', '.join(parts)} at {worktree_path}")
-    else:
-        parts = [f"{created} created"]
-        if skipped:
-            parts.append(f"{skipped} skipped")
-        print(f"\n{', '.join(parts)} at {worktree_path}")
-
-    return 1 if has_failures else 0
+    print(f"\n{summary('add', reports, args.dry_run, worktree_path)}")
+    return 1 if any(r.result == WorktreeResult.FAILED for r in reports) else 0
 
 
 def _cmd_fetch(args) -> int:
@@ -310,11 +315,8 @@ def _cmd_fetch(args) -> int:
         print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
         return 1
 
-    fetched = sum(1 for r in reports if r.result == WorktreeResult.FETCHED)
-    failed = sum(1 for r in reports if r.result == WorktreeResult.FAILED)
-    print(f"\n{fetched} fetched, {failed} failed from {worktree_path}")
-
-    return 1 if failed else 0
+    print(f"\n{summary('fetch', reports, args.dry_run, worktree_path)}")
+    return 1 if any(r.result == WorktreeResult.FAILED for r in reports) else 0
 
 
 def _cmd_list(args) -> int:
@@ -397,16 +399,7 @@ def _cmd_delete(args) -> int:
         print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
         return 1
 
-    deleted = sum(r.result == WorktreeResult.DELETED for r in reports)
-    if args.dry_run:
-        deleted = sum(r.result == WorktreeResult.SKIPPED_DRY_RUN
-                      and r.message == "would delete" for r in reports)
-    skipped = sum(r.result == WorktreeResult.SKIPPED_NO_WORKTREE for r in reports)
-    parts = [f"{deleted} {'would be deleted' if args.dry_run else 'deleted'}"]
-    if skipped:
-        parts.append(f"{skipped} skipped")
-    print(f"\n{', '.join(parts)}")
-
+    print(f"\n{summary('delete', reports, args.dry_run, None)}")
     return 1 if any(r.result == WorktreeResult.FAILED for r in reports) else 0
 
 
