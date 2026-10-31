@@ -238,49 +238,19 @@ try:
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            from datalad_worktree.list_cmd import (
-                DETACHED_LABEL,
-                annotation,
-                branch_order,
-                column_width,
-                group_by_branch,
-            )
+            from datalad_worktree.list_cmd import DETACHED_LABEL, listing
 
             entries = (
-                (
-                    res.get("dataset_path", "."),
-                    res.get("path", ""),
-                    res.get("branch", "") or DETACHED_LABEL,
-                    res.get("is_main", False),
-                )
+                (res.get("dataset_path", "."), res.get("path", ""),
+                 res.get("branch", "") or DETACHED_LABEL, res.get("is_main", False))
                 for res in results
                 if res.get("action") == "worktree-list"
             )
-            main_group, branch_groups, super_branch = group_by_branch(entries)
-
-            if not main_group and not branch_groups:
-                return
-
-            col_width = column_width(main_group, branch_groups)
-
-            if main_group:
-                header = super_branch or "(unknown)"
-                ui.message(ac.color_word(header, ac.GREEN))
-                for ds_path, wt_path, branch in main_group:
-                    note = annotation(branch, super_branch)
-                    suffix = ac.color_word(note, ac.WHITE) if note else ""
-                    ui.message("  {:<{}}{}{}".format(
-                        ds_path, col_width, wt_path, suffix,
-                    ))
-
-            for heading in branch_order(branch_groups):
-                ui.message(ac.color_word(heading, ac.GREEN))
-                for ds_path, wt_path, branch in branch_groups[heading]:
-                    note = annotation(branch, heading)
-                    suffix = ac.color_word(note, ac.WHITE) if note else ""
-                    ui.message("  {:<{}}{}{}".format(
-                        ds_path, col_width, wt_path, suffix,
-                    ))
+            for is_heading, text, note in listing(entries):
+                if is_heading:
+                    ui.message(ac.color_word(text, ac.GREEN))
+                else:
+                    ui.message(text + (ac.color_word(note, ac.WHITE) if note else ""))
 
         _params_ = dict(
             dataset=Parameter(
@@ -295,7 +265,7 @@ try:
         def __call__(dataset=None):
             from datalad.distribution.dataset import require_dataset
 
-            from datalad_worktree.list_cmd import list_nested_worktrees
+            from datalad_worktree.list_cmd import extra_worktrees, list_nested_worktrees
 
             ds = require_dataset(
                 dataset,
@@ -303,24 +273,19 @@ try:
                 purpose="list worktrees",
             )
 
-            for ds_wt in list_nested_worktrees(Path(ds.path)):
-                extra_worktrees = [w for w in ds_wt.worktrees if not w.bare]
-                if len(extra_worktrees) <= 1:
-                    continue
-
-                for wt in extra_worktrees:
-                    is_main = wt.path.resolve() == ds_wt.source.resolve()
-                    yield get_status_dict(
-                        action="worktree-list",
-                        ds=ds,
-                        path=str(wt.path),
-                        status="ok",
-                        dataset_path=ds_wt.dataset_path,
-                        branch=wt.branch or "",
-                        commit=wt.commit,
-                        is_main=is_main,
-                        type="dataset",
-                    )
+            results = list_nested_worktrees(Path(ds.path))
+            for dataset_path, wt, is_main in extra_worktrees(results):
+                yield get_status_dict(
+                    action="worktree-list",
+                    ds=ds,
+                    path=str(wt.path),
+                    status="ok",
+                    dataset_path=dataset_path,
+                    branch=wt.branch or "",
+                    commit=wt.commit,
+                    is_main=is_main,
+                    type="dataset",
+                )
 
     # ── worktree-delete ──────────────────────────────────────────────────
 
@@ -517,30 +482,11 @@ except ImportError:
         "DataLad not available; datalad worktree commands not registered"
     )
 
-    class WorktreeAdd:
+    class _Unavailable:
         """Placeholder when DataLad is not installed."""
         def __call__(self, *args, **kwargs):
             raise RuntimeError(
                 "DataLad is not installed. Use the standalone CLI: worktree"
             )
 
-    class WorktreeList:
-        """Placeholder when DataLad is not installed."""
-        def __call__(self, *args, **kwargs):
-            raise RuntimeError(
-                "DataLad is not installed. Use the standalone CLI: worktree"
-            )
-
-    class WorktreeDelete:
-        """Placeholder when DataLad is not installed."""
-        def __call__(self, *args, **kwargs):
-            raise RuntimeError(
-                "DataLad is not installed. Use the standalone CLI: worktree"
-            )
-
-    class WorktreeFetch:
-        """Placeholder when DataLad is not installed."""
-        def __call__(self, *args, **kwargs):
-            raise RuntimeError(
-                "DataLad is not installed. Use the standalone CLI: worktree"
-            )
+    WorktreeAdd = WorktreeList = WorktreeDelete = WorktreeFetch = _Unavailable

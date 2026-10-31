@@ -330,11 +330,9 @@ def _cmd_fetch(args) -> int:
 def _cmd_list(args) -> int:
     from datalad_worktree.list_cmd import (
         DETACHED_LABEL,
-        annotation,
-        branch_order,
-        column_width,
-        group_by_branch,
+        extra_worktrees,
         list_nested_worktrees,
+        listing,
     )
 
     superds_path = (args.dataset or Path.cwd()).resolve()
@@ -345,45 +343,15 @@ def _cmd_list(args) -> int:
         print(f"{C.RED}error{C.NC}  {e}", file=sys.stderr)
         return 1
 
-    # Only consider datasets that have extra worktrees
-    datasets_with_extras = [
-        ds_wt for ds_wt in results
-        if sum(1 for w in ds_wt.worktrees if not w.bare) > 1
-    ]
-    if not datasets_with_extras:
-        return 0
-
     entries = (
-        (
-            ds_wt.dataset_path,
-            wt.path,
-            wt.branch or DETACHED_LABEL,
-            wt.path.resolve() == ds_wt.source.resolve(),
-        )
-        for ds_wt in datasets_with_extras
-        for wt in ds_wt.worktrees
-        if not wt.bare
+        (ds_path, wt.path, wt.branch or DETACHED_LABEL, is_main)
+        for ds_path, wt, is_main in extra_worktrees(results)
     )
-    main_group, branch_groups, super_branch = group_by_branch(entries)
-    col_width = column_width(main_group, branch_groups)
-
-    # Print main worktrees group
-    if main_group:
-        header = super_branch or "(unknown)"
-        print(f"{C.GREEN}{header}{C.NC}")
-        for ds_path, wt_path, branch in main_group:
-            note = annotation(branch, super_branch)
-            suffix = f"{C.DIM}{note}{C.NC}" if note else ""
-            print(f"  {ds_path:<{col_width}}{wt_path}{suffix}")
-
-    # Print extra branch groups
-    for heading in branch_order(branch_groups):
-        print(f"{C.GREEN}{heading}{C.NC}")
-        for ds_path, wt_path, branch in branch_groups[heading]:
-            note = annotation(branch, heading)
-            suffix = f"{C.DIM}{note}{C.NC}" if note else ""
-            print(f"  {ds_path:<{col_width}}{wt_path}{suffix}")
-
+    for is_heading, text, note in listing(entries):
+        if is_heading:
+            print(f"{C.GREEN}{text}{C.NC}")
+        else:
+            print(text + (f"{C.DIM}{note}{C.NC}" if note else ""))
     return 0
 
 

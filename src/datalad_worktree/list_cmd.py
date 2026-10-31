@@ -5,7 +5,7 @@ List command: show all worktrees for a dataset hierarchy.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +65,23 @@ def list_nested_worktrees(
         ))
 
     return results
+
+
+def extra_worktrees(
+    results: list[DatasetWorktrees],
+) -> Iterator[tuple[str, GitWorktreeEntry, bool]]:
+    """
+    ``(dataset_path, worktree, is_main)`` for each dataset with worktrees.
+
+    A dataset whose only working tree is its own checkout is left out, so a
+    hierarchy without worktrees lists nothing.
+    """
+    for ds_wt in results:
+        worktrees = [w for w in ds_wt.worktrees if not w.bare]
+        if len(worktrees) <= 1:
+            continue
+        for wt in worktrees:
+            yield ds_wt.dataset_path, wt, wt.path.resolve() == ds_wt.source.resolve()
 
 
 # Stand-in branch name for a worktree with no branch checked out.
@@ -165,3 +182,25 @@ def column_width(main_group: MainGroup, branch_groups: BranchGroups) -> int:
         p for entries in branch_groups.values() for p, _, _ in entries
     ]
     return max(len(p) for p in paths) + 2 if paths else 20
+
+
+def listing(entries: Iterable[WorktreeEntry]) -> list[tuple[bool, str, str]]:
+    """
+    The lines ``list`` prints, as ``(is_heading, text, note)``, for both front-ends.
+
+    The main checkout's group comes first, then one per branch. The note
+    marks a dataset whose branch differs from its group's, and is shown dimmed.
+    """
+    main_group, branch_groups, super_branch = group_by_branch(entries)
+    width = column_width(main_group, branch_groups)
+    groups = [(super_branch or "(unknown)", super_branch, main_group)] if main_group else []
+    groups += [(b, b, branch_groups[b]) for b in branch_order(branch_groups)]
+
+    lines: list[tuple[bool, str, str]] = []
+    for heading, group_branch, members in groups:
+        lines.append((True, heading, ""))
+        lines += [
+            (False, f"  {ds_path:<{width}}{wt_path}", annotation(branch, group_branch))
+            for ds_path, wt_path, branch in members
+        ]
+    return lines
