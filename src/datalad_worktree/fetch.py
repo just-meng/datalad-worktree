@@ -59,6 +59,7 @@ from pathlib import Path
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    commits_ahead,
     git,
     git_current_branch,
     is_git_repo_root,
@@ -227,12 +228,6 @@ def merge_prediction(main: Path, branch: str) -> tuple[str, set[str]]:
             break
         conflicted.add(line.strip())
     return "conflict", conflicted
-
-
-def commits_ahead(main: Path, branch: str) -> int:
-    """How many commits ``branch`` carries that ``main``'s HEAD does not."""
-    result = git(main, "rev-list", "--count", f"HEAD..{branch}")
-    return int(result.stdout.strip()) if result.returncode == 0 else 0
 
 
 def collisions(main: Path, branch: str) -> set[str]:
@@ -413,7 +408,7 @@ def fetch_nested_worktrees(
             yield report(pair, WorktreeResult.SKIPPED_UP_TO_DATE, branch, message)
             continue
 
-        ahead = commits_ahead(pair.main, branch)
+        ahead = commits_ahead(pair.main, branch) or 0
         how = "fast-forward" if state == "ready" else "merge"
         if dry_run:
             yield report(pair, WorktreeResult.SKIPPED_DRY_RUN, branch,

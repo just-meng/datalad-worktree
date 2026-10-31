@@ -14,6 +14,7 @@ from datalad_worktree.container import configure_dataset
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    commits_ahead,
     git,
     git_branch_checked_out_at,
     git_branch_exists,
@@ -237,23 +238,6 @@ def branch_presence(
     return rows
 
 
-def branch_beyond_head(repo_path: Path, branch: str) -> int | None:
-    """
-    How many commits ``branch`` holds that ``HEAD`` does not.
-
-    ``None`` when git cannot say, which callers treat like unmerged work: a
-    reset moves the branch pointer, so refusing on an unanswered question is
-    the safe direction.
-    """
-    result = git(repo_path, "rev-list", "--count", f"HEAD..{branch}")
-    if result.returncode != 0:
-        return None
-    try:
-        return int(result.stdout.strip())
-    except ValueError:
-        return None
-
-
 def unmerged_branches(
     rows: list[tuple[str, Path, bool]],
     to_reset: set[str],
@@ -263,13 +247,15 @@ def unmerged_branches(
     Which branches about to be reset still hold commits their checkout lacks.
 
     That is a finished run whose results were never fetched, so resetting the
-    branch would orphan them. Refused unless ``--force``.
+    branch would orphan them. Refused unless ``--force``, and so is a branch
+    git cannot count: a reset moves the branch pointer, so refusing on an
+    unanswered question is the safe direction.
     """
     blocked: list[tuple[str, str]] = []
     for dataset_path, repo, _has in rows:
         if dataset_path not in to_reset:
             continue
-        ahead = branch_beyond_head(repo, branch)
+        ahead = commits_ahead(repo, branch)
         if ahead == 0:
             continue
         detail = (

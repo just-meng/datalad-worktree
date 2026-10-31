@@ -125,6 +125,12 @@ def git_branch_exists(repo_path: Path, branch: str) -> bool:
     return git(repo_path, "rev-parse", "--verify", branch).returncode == 0
 
 
+def commits_ahead(repo_path: Path, branch: str) -> int | None:
+    """How many commits ``branch`` holds that ``HEAD`` does not; None if git cannot say."""
+    result = git(repo_path, "rev-list", "--count", f"HEAD..{branch}")
+    return int(result.stdout) if result.returncode == 0 else None
+
+
 def git_current_branch(repo_path: Path) -> str:
     """The branch checked out in ``repo_path``, or "" if detached."""
     result = git(repo_path, "symbolic-ref", "--short", "-q", "HEAD")
