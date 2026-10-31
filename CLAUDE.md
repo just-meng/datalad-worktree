@@ -22,8 +22,8 @@ Guidance for coding agents working on this repository. This file holds rules and
 
 ## Making a change
 
-- **User-facing changes reach both front-ends.** `cli.py` (argparse) and `dl_command.py` (the DataLad `Interface` classes) each declare every flag. A new outcome is a `WorktreeResult`, rendered in `cli.py:_render_report()` and mapped in `dl_command.py`.
-- **All git access goes through `subprocess.run(..., capture_output=True, text=True)`.** No gitpython, and no runtime dependencies beyond the standard library. DataLad stays optional.
+- **User-facing changes reach both front-ends.** `cli.py` (argparse) and `dl_command.py` (the DataLad `Interface` classes) each declare every flag. A new outcome is a `WorktreeResult` with a row in `cli.py:_STYLE`, which both front-ends render from; `dl_command.py:_status()` maps it to a DataLad status.
+- **All git access goes through `core.git()`**, a `subprocess.run(..., capture_output=True, text=True)`. No gitpython, and no runtime dependencies beyond the standard library. DataLad stays optional.
 - **Resolve datasets against each other with `is_git_repo_root()`, not `is_git_repo()`.** The latter walks up the tree and is true at an empty submodule mount point.
 - **Style:** `from __future__ import annotations`, full type hints, `logger = logging.getLogger(__name__)` per module. `uv run --dev ruff check .` must be clean.
 
