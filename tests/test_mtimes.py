@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.mtimes import (
     SNAKEMAKE_TIMESTAMP,
     copy_mtimes,
-    resolve_worktree_target,
 )
 
 # Two fixed, well-separated timestamps. The "output" is deliberately newer
@@ -396,15 +394,3 @@ class TestSnakemakeRecords:
 
         assert (worktree / record.relative_to(superds)).read_text() == \
             record.read_text()
-
-
-class TestResolveWorktreeTarget:
-    """A target is a worktree path or a branch name, as `delete` reads it."""
-
-    def test_stale_worktree_is_pruned_before_lookup(self, pipeline_ds: dict):
-        """A directory removed with rm -rf must not resolve."""
-        worktree = _add(pipeline_ds, "wt", "runs")
-        shutil.rmtree(worktree)
-
-        with pytest.raises(ValueError, match="no worktree on branch 'runs'"):
-            resolve_worktree_target(target="runs", dataset=pipeline_ds["super"])

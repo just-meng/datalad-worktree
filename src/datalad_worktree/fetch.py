@@ -61,17 +61,14 @@ from datalad_worktree.core import (
     WorktreeResult,
     commits_ahead,
     git,
+    git_branch_checked_out_at,
     git_current_branch,
+    git_worktree_prune,
     is_git_repo_root,
     validate_superds,
 )
 from datalad_worktree.discovery import discover_subdatasets
-from datalad_worktree.mtimes import (
-    dirty_paths,
-    main_working_tree,
-    resolve_worktree_target,
-    sync_dataset,
-)
+from datalad_worktree.mtimes import dirty_paths, sync_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -80,32 +77,73 @@ logger = logging.getLogger(__name__)
 MERGE_COMMIT_PREFIX = "[DATALAD WORKTREE]"
 
 
+def main_working_tree(worktree_path: Path) -> Path | None:
+    """
+    The working tree a *superdataset* worktree was created from.
+
+    Only sound for the superdataset. For a subdataset whose ``.git`` is a
+    gitlink into ``<super>/.git/modules/<name>``, git reports that git
+    directory as the repository's main worktree -- it is not a working tree
+    at all, and its parent is not the subdataset. Subdatasets are therefore
+    mapped by relative path against the resolved superdataset instead.
+    """
+    result = git(worktree_path, "rev-parse", "--git-common-dir")
+    if result.returncode != 0:
+        return None
+
+    common = Path(result.stdout.strip())
+    if not common.is_absolute():
+        common = (worktree_path / common).resolve()
+    if common.name != ".git":
+        return None
+
+    candidate = common.parent
+    return candidate if is_git_repo_root(candidate) else None
+
+
 def resolve_fetch_source(target: str | None, dataset: Path) -> Path:
     """
     Resolve what to fetch from.
 
-    A path or a branch name is resolved the way ``delete`` resolves its
-    target. Omitting it means "the working tree this one was created from",
-    which is only answerable from inside a linked worktree -- the common
-    case of standing in a worktree and wanting its mtimes refreshed.
+    Read the way ``delete`` reads its target: an existing path is taken as
+    one, anything else is looked up as a branch. The branch lookup runs
+    against ``dataset`` and works from inside another worktree too, since
+    ``git worktree list`` reports every worktree of the repository.
+
+    Omitting it means "the working tree this one was created from", which is
+    only answerable from inside a linked worktree -- the common case of
+    standing in a worktree and wanting its mtimes refreshed.
 
     Raises
     ------
     ValueError
-        If no target is given and this is not a linked worktree.
+        If no worktree can be found for ``target``, or no target is given and
+        this is not a linked worktree.
     """
-    if target is not None:
-        return resolve_worktree_target(target=target, dataset=dataset)
+    if target is None:
+        source = main_working_tree(dataset)
+        # For a main checkout that resolves to the checkout itself, which is no
+        # use as a source -- only a linked worktree knows where it came from.
+        if source is None or source == Path(dataset).resolve():
+            raise ValueError(
+                f"{dataset} is not a linked worktree, so there is no default "
+                f"source; name a worktree path or branch to fetch from"
+            )
+        return source
 
-    source = main_working_tree(dataset)
-    # For a main checkout that resolves to the checkout itself, which is no
-    # use as a source -- only a linked worktree knows where it came from.
-    if source is None or source == Path(dataset).resolve():
+    if Path(target).exists():
+        return Path(target).resolve()
+
+    dataset_root = validate_superds(dataset)
+    # A directory removed with `rm -rf` lingers in git's administrative
+    # data; drop it before trusting the lookup.
+    git_worktree_prune(dataset_root)
+    worktree_root = git_branch_checked_out_at(dataset_root, target)
+    if worktree_root is None:
         raise ValueError(
-            f"{dataset} is not a linked worktree, so there is no default "
-            f"source; name a worktree path or branch to fetch from"
+            f"no worktree on branch '{target}' in {dataset_root}, and no such path"
         )
-    return source
+    return worktree_root.resolve()
 
 
 @dataclass
@@ -128,11 +166,8 @@ def dataset_pairs(main_root: Path, worktree_root: Path) -> list[DatasetPair]:
     for subds in discover_subdatasets(worktree_root):
         main = main_root / subds.rel_path
         worktree = worktree_root / subds.rel_path
-        if not subds.installed or not is_git_repo_root(worktree):
-            continue
-        if not is_git_repo_root(main):
-            continue
-        pairs.append(DatasetPair(subds.rel_path, main, worktree))
+        if subds.installed and is_git_repo_root(worktree) and is_git_repo_root(main):
+            pairs.append(DatasetPair(subds.rel_path, main, worktree))
     return pairs
 
 

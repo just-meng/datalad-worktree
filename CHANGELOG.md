@@ -12,6 +12,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 ### Changed
 
 - A directory's mtime is copied only if no tracked file inside it differs between the two sides.
+- Python API: `mtimes.resolve_worktree_target()` is gone, and `main_working_tree()` moves to `fetch`; `fetch.resolve_fetch_source()` resolves a worktree path or branch.
 
 ### Fixed
 

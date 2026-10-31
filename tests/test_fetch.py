@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -14,9 +15,7 @@ from datalad.distribution.dataset import Dataset
 from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.cli import main as main_cli
 from datalad_worktree.core import WorktreeResult
-from datalad_worktree.fetch import (
-    fetch_nested_worktrees,
-)
+from datalad_worktree.fetch import fetch_nested_worktrees, resolve_fetch_source
 
 # Snakemake's declared output is the *directory*, and the job writes two
 # levels down inside it -- the layout in which git never moves the mtime
@@ -442,3 +441,10 @@ class TestFetchCLI:
         assert _head(shipping_ds["main"]) == _head(shipping_ds["wt"])
         assert not _looks_stale(shipping_ds["main"])
 
+
+def test_a_removed_worktree_does_not_resolve(shipping_ds: dict):
+    """A directory removed with rm -rf lingers in git's records until pruned."""
+    shutil.rmtree(shipping_ds["wt"])
+
+    with pytest.raises(ValueError, match="no worktree on branch 'runs'"):
+        resolve_fetch_source("runs", shipping_ds["main"])
