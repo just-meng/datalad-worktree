@@ -186,76 +186,81 @@ def text2git_ds(tmp_path: Path) -> Path:
     return ds_path
 
 
+def _plain_submodule(tmp_path: Path) -> Path:
+    """
+    A subdataset added with plain `git submodule add`: a main checkout whose
+    `.git` is a gitlink *file*, exactly like a linked worktree's. DataLad
+    keeps subdataset git dirs in place, which is why the DataLad fixtures
+    cannot produce this layout.
+    """
+    ident = ("-c", "user.email=t@e.st", "-c", "user.name=test")
+    for name in ("sub", "super"):
+        (tmp_path / name).mkdir(parents=True)
+        _git(tmp_path / name, "init", "-q")
+        (tmp_path / name / "README").write_text("x\n")
+        _git(tmp_path / name, "add", "-A")
+        _git(tmp_path / name, *ident, "commit", "-qm", "init")
+    _git(tmp_path / "super", "-c", "protocol.file.allow=always",
+         "submodule", "add", "-q", str(tmp_path / "sub"), "code")
+    _git(tmp_path / "super", *ident, "commit", "-qm", "add sub")
+    assert (tmp_path / "super" / "code" / ".git").is_file()   # the trap
+    return tmp_path / "super" / "code"
+
+
+@pytest.mark.parametrize("case, is_main", [
+    ("the main checkout", True),
+    # `unknown`, not `main`: a stale registration must stay cleanable
+    ("a path git cannot resolve", False),
+    ("a linked worktree", False),
+    # Classification must read git's semantics, not the layout on disk.
+    ("a submodule with a gitlink file", True),
+])
+def test_is_main_worktree(text2git_ds: Path, tmp_path: Path, case: str, is_main: bool):
+    if case == "the main checkout":
+        path = text2git_ds
+    elif case == "a path git cannot resolve":
+        path = text2git_ds / "nope"
+    elif case == "a linked worktree":
+        path = text2git_ds.parent / "wt-linked"
+        list(create_nested_worktrees(superds_path=text2git_ds, worktree_path=path,
+                                     branch="runs"))
+    else:
+        path = _plain_submodule(tmp_path / "plain")
+
+    assert is_main_worktree(path) is is_main
+
+
+@pytest.mark.parametrize("run_from", ["main checkout", "worktree"])
+@pytest.mark.parametrize("by", ["branch", "path"])
+def test_delete_never_removes_the_main_checkout(text2git_ds: Path, run_from: str, by: str):
+    """
+    Whichever way it is named, and wherever delete runs from, the main
+    checkout is skipped as not a worktree.
+
+    The regression destroyed the dataset and reported DELETED. Run from a
+    worktree, the checkout it was created from is just another entry in
+    `git worktree list`, so identifying the main working tree as "the
+    repository this command was resolved against" called the real one
+    linked, and the rmtree fallback deleted it.
+    """
+    resolve_against = text2git_ds
+    if run_from == "worktree":
+        resolve_against = text2git_ds.parent / "wt-runs"
+        list(create_nested_worktrees(superds_path=text2git_ds,
+                                     worktree_path=resolve_against, branch="runs"))
+    main_branch = _git(text2git_ds, "branch", "--show-current").stdout.strip()
+
+    reports = list(delete_nested_worktrees(
+        superds_path=resolve_against,
+        target=main_branch if by == "branch" else str(text2git_ds),
+    ))
+
+    assert [r.result for r in reports] == [WorktreeResult.SKIPPED_NO_WORKTREE]
+    assert (text2git_ds / "precious.txt").exists()
+    assert (text2git_ds / ".git").exists()
+
+
 class TestMainWorktreeIsNeverDeleted:
-    def test_is_main_worktree_identifies_the_checkout(self, text2git_ds: Path):
-        assert is_main_worktree(text2git_ds) is True
-
-    def test_a_path_git_cannot_resolve_is_not_main(self, text2git_ds: Path):
-        """`unknown`, not `main`: a stale registration must stay cleanable."""
-        assert is_main_worktree(text2git_ds / "nope") is False
-
-    def test_a_linked_worktree_is_not_main(self, text2git_ds: Path):
-        wt = text2git_ds.parent / "wt-linked"
-        list(create_nested_worktrees(
-            superds_path=text2git_ds, worktree_path=wt, branch="runs",
-        ))
-        assert is_main_worktree(wt) is False
-
-    def test_gitlink_file_at_a_main_checkout_is_still_main(self, tmp_path: Path):
-        """
-        Classification must read git's semantics, not the layout on disk.
-
-        A subdataset added with plain `git submodule add` has a gitlink *file*
-        at `.git`, exactly like a linked worktree -- so a `.git`-is-a-directory
-        test would call this main checkout a worktree and delete it. DataLad
-        keeps subdataset git dirs in place, which is why the DataLad fixtures
-        above cannot catch that.
-        """
-        ident = ("-c", "user.email=t@e.st", "-c", "user.name=test")
-        sub = tmp_path / "sub"
-        sub.mkdir()
-        _git(sub, "init", "-q")
-        (sub / "run.py").write_text("x\n")
-        _git(sub, "add", "-A")
-        _git(sub, *ident, "commit", "-qm", "init")
-
-        super_ = tmp_path / "super"
-        super_.mkdir()
-        _git(super_, "init", "-q")
-        (super_ / "README").write_text("x\n")
-        _git(super_, "add", "-A")
-        _git(super_, *ident, "commit", "-qm", "init")
-        _git(
-            super_, "-c", "protocol.file.allow=always",
-            "submodule", "add", "-q", str(sub), "code",
-        )
-        _git(super_, *ident, "commit", "-qm", "add sub")
-
-        assert (super_ / "code" / ".git").is_file()   # the trap
-        assert is_main_worktree(super_ / "code") is True
-
-    def test_deleting_the_main_branch_leaves_the_dataset_intact(
-        self, text2git_ds: Path,
-    ):
-        """The regression: this destroyed the dataset and reported DELETED."""
-        branch = _git(text2git_ds, "branch", "--show-current").stdout.strip()
-
-        reports = list(delete_nested_worktrees(
-            superds_path=text2git_ds, target=branch,
-        ))
-
-        assert not [r for r in reports if r.result == WorktreeResult.DELETED]
-        assert (text2git_ds / "precious.txt").exists()
-        assert (text2git_ds / ".git").exists()
-
-    def test_deleting_the_main_path_is_refused(self, text2git_ds: Path):
-        reports = list(delete_nested_worktrees(
-            superds_path=text2git_ds, target=str(text2git_ds),
-        ))
-
-        assert any("main working tree" in r.message for r in reports)
-        assert (text2git_ds / "precious.txt").exists()
-
     def test_remove_helper_refuses_it_directly(self, text2git_ds: Path):
         """Defence in depth: the guard that makes the rmtree fallback safe."""
         err = _git_worktree_remove(text2git_ds, text2git_ds)
@@ -263,56 +268,14 @@ class TestMainWorktreeIsNeverDeleted:
         assert "main working tree" in err
         assert (text2git_ds / "precious.txt").exists()
 
-
-class TestDeleteRunFromInsideAWorktree:
-    """
-    The guard has to hold when the command is resolved against a worktree.
-
-    Standing in a worktree, the checkout it was created from is just another
-    entry in `git worktree list`. Identifying the main working tree as "the
-    repository this command was resolved against" therefore classified the
-    real main checkout as linked, and the rmtree fallback deleted the dataset.
-    """
-
-    @pytest.fixture()
-    def wt(self, text2git_ds: Path) -> Path:
-        wt_path = text2git_ds.parent / "wt-runs"
-        reports = list(create_nested_worktrees(
-            superds_path=text2git_ds, worktree_path=wt_path, branch="runs",
-        ))
-        assert not [r for r in reports if r.result == WorktreeResult.FAILED]
-        return wt_path
-
-    def test_branch_mode_refuses_the_main_checkout(
-        self, text2git_ds: Path, wt: Path,
-    ):
-        main_branch = _git(text2git_ds, "branch", "--show-current").stdout.strip()
-
-        reports = list(delete_nested_worktrees(
-            superds_path=wt, target=main_branch,
-        ))
-
-        assert not [r for r in reports if r.result == WorktreeResult.DELETED]
-        assert (text2git_ds / "precious.txt").exists()
-        assert (text2git_ds / ".git").exists()
-
-    def test_path_mode_refuses_the_main_checkout(
-        self, text2git_ds: Path, wt: Path,
-    ):
-        reports = list(delete_nested_worktrees(
-            superds_path=wt, target=str(text2git_ds),
-        ))
-
-        assert any("main working tree" in r.message for r in reports)
-        assert not [r for r in reports if r.result == WorktreeResult.DELETED]
-        assert (text2git_ds / "precious.txt").exists()
-
-    def test_a_sibling_worktree_still_deletes(self, text2git_ds: Path, wt: Path):
+    def test_a_sibling_worktree_still_deletes(self, text2git_ds: Path):
         """The guard must not block deleting a worktree from another one."""
+        wt = text2git_ds.parent / "wt-runs"
         sibling = text2git_ds.parent / "wt-other"
-        list(create_nested_worktrees(
-            superds_path=text2git_ds, worktree_path=sibling, branch="other",
-        ))
+        for path, branch in ((wt, "runs"), (sibling, "other")):
+            list(create_nested_worktrees(
+                superds_path=text2git_ds, worktree_path=path, branch=branch,
+            ))
 
         reports = list(delete_nested_worktrees(superds_path=wt, target="other"))
 
