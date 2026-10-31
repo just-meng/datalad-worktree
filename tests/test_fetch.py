@@ -124,9 +124,6 @@ def _fetch(shipping_ds: dict, **kwargs) -> list:
     ))
 
 
-# ── Building blocks ──────────────────────────────────────────────────────────
-
-
 # ── The behaviour the command exists for ─────────────────────────────────────
 
 

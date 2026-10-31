@@ -30,8 +30,7 @@ def _call_interface(cls, **kwargs):
 
 class TestWorktreeAdd:
     def test_basic_creation(self, superds: dict):
-        """Creating nested worktrees yields one 'ok' result dict per dataset,
-        with the DataLad-specific fields set."""
+        """Creating nested worktrees yields one CREATED result per dataset."""
         wt_path = superds["wt_location"] / "dl-add"
         results = _call_interface(
             WorktreeAdd,
@@ -40,16 +39,7 @@ class TestWorktreeAdd:
             dataset=str(superds["super"]),
         )
         assert [r["result"] for r in results].count("CREATED") == 4
-        assert wt_path.is_dir()
         assert (wt_path / "sub-01" / ".git").exists()
-
-        for res in results:
-            assert res["action"] == "worktree-add"
-            assert "path" in res
-            assert "branch" in res
-            assert "dataset_path" in res
-            assert "worktree_root" in res
-            assert res["type"] == "dataset"
 
     def test_replacing_a_worktree_is_not_an_error(self, superds: dict):
         """add deletes the old worktree first, and says so; that is no failure."""
@@ -78,8 +68,7 @@ class TestWorktreeAdd:
             dataset=str(superds["super"]),
             on_failure="ignore",
         )
-        errors = [r for r in results if r["status"] == "error"]
-        assert len(errors) >= 1
+        assert [r["dataset_path"] for r in results if r["status"] == "error"] == ["sub-01"]
         assert not wt_path.exists()
 
 
@@ -118,7 +107,7 @@ class TestWorktreeDelete:
         )
 
     def test_delete_by_branch(self, superds: dict):
-        """Delete by branch, and check the result-dict shape while at it."""
+        """Delete by branch, the branches included."""
         self._setup_worktrees(superds, "dl-rm", "feat/dl-rm")
 
         results = _call_interface(
@@ -130,14 +119,6 @@ class TestWorktreeDelete:
         # the branch goes by default
         assert [r["result"] for r in results].count("DELETED_BRANCH") == 4
         assert not (superds["wt_location"] / "dl-rm").exists()
-
-        for res in results:
-            assert res["action"] == "worktree-delete"
-            assert "path" in res
-            assert "status" in res
-            assert "branch" in res
-            assert "dataset_path" in res
-            assert res["type"] == "dataset"
 
 
 

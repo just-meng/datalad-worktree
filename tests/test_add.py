@@ -9,9 +9,7 @@ import pytest
 from datalad.distribution.dataset import Dataset
 
 
-from datalad_worktree.add import (
-    create_nested_worktrees,
-)
+from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.core import WorktreeReport, WorktreeResult
 from tests.conftest import _git
 
@@ -37,7 +35,6 @@ def _succeeded(reports: list[WorktreeReport]) -> list[WorktreeReport]:
 
 def _failed(reports: list[WorktreeReport]) -> list[WorktreeReport]:
     return [r for r in reports if r.result == WorktreeResult.FAILED]
-
 
 
 class TestCreateNestedWorktrees:

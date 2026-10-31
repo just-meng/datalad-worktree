@@ -108,9 +108,6 @@ def _add(pipeline_ds: dict, name: str, branch: str, **kwargs) -> Path:
     return worktree
 
 
-# ── Parsing helpers ──────────────────────────────────────────────────────────
-
-
 class TestUnlockedAnnexFiles:
     """
     Unlocked annexed files must never be stamped.

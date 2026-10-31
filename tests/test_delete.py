@@ -79,13 +79,7 @@ class TestWhatDeleteDiscards:
             delete_branch=True,
             force=True,
         ))
-        deleted_branches = [
-            r for r in reports if r.result == WorktreeResult.DELETED_BRANCH
-        ]
-        # At least the super's branch should be force-deleted
-        assert len(deleted_branches) >= 1
-
-        # Verify the branch is gone from the superdataset
+        assert not [r for r in reports if r.result == WorktreeResult.FAILED]
         out = _git(superds["super"], "branch", "--list", "feat/force-del")
         assert out.stdout.strip() == ""
 

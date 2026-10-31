@@ -47,9 +47,6 @@ def register_container(
     assert commit.returncode == 0, commit.stderr
 
 
-# ── Pure helpers ─────────────────────────────────────────────────────────────
-
-
 # ── Configuration of created worktrees ───────────────────────────────────────
 
 
