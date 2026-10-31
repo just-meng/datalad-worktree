@@ -39,11 +39,7 @@ class TestWorktreeAdd:
             branch="feat/dl-add",
             dataset=str(superds["super"]),
         )
-        ok_results = [
-            r for r in results
-            if r["status"] == "ok" and not r.get("mtimes")
-        ]
-        assert len(ok_results) == 4
+        assert [r["result"] for r in results].count("CREATED") == 4
         assert wt_path.is_dir()
         assert (wt_path / "sub-01" / ".git").exists()
 
@@ -94,13 +90,9 @@ class TestWorktreeDelete:
             target="feat/dl-rm",
             dataset=str(superds["super"]),
         )
-        ok_results = [
-            r for r in results
-            if r["status"] == "ok" and not r.get("branch_deleted")
-        ]
-        assert len(ok_results) == 4
+        assert [r["result"] for r in results].count("DELETED") == 4
         # the branch goes by default
-        assert len([r for r in results if r.get("branch_deleted")]) == 4
+        assert [r["result"] for r in results].count("DELETED_BRANCH") == 4
         assert not (superds["wt_location"] / "dl-rm").exists()
 
         for res in results:

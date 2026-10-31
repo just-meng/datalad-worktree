@@ -15,7 +15,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from datalad_worktree.core import WorktreeReport, WorktreeResult
+from datalad_worktree.core import SKIPPED_RESULTS, WorktreeReport, WorktreeResult
 
 # ─── ANSI colors ─────────────────────────────────────────────────────────────
 
@@ -47,55 +47,63 @@ C = _Colors
 # ─── Rendering ───────────────────────────────────────────────────────────────
 
 
-def _render_report(report: WorktreeReport) -> None:
-    """Render a single worktree report to stdout."""
-    label = report.dataset_path
-    dest = report.destination
-    is_tty = sys.stdout.isatty()
+# How each result reads: (verb, colour, whether the destination is shown).
+_STYLE: dict[WorktreeResult, tuple[str, str, bool]] = {
+    WorktreeResult.CREATED: ("create", "green", True),
+    WorktreeResult.FETCHED: ("fetch", "green", False),
+    WorktreeResult.DELETED: ("delete", "pink", True),
+    WorktreeResult.DELETED_BRANCH: ("delete", "pink", False),
+    # Shared by add, fetch and delete: the message carries the verb.
+    WorktreeResult.SKIPPED_DRY_RUN: ("dry-run", "cyan", True),
+    WorktreeResult.CONFIGURED: ("config", "cyan", False),
+    WorktreeResult.MTIMES_SYNCED: ("mtimes", "cyan", False),
+    # Yellow, not cyan: the step succeeded, but the source dataset needs
+    # fixing, and the message says how.
+    WorktreeResult.ANNEX_REPAIRED: ("annex", "yellow", False),
+    WorktreeResult.FAILED: ("error", "red", False),
+    **{r: ("skip", "yellow", False)
+       for r in SKIPPED_RESULTS - {WorktreeResult.SKIPPED_DRY_RUN}},
+}
 
-    if report.result == WorktreeResult.STARTING:
-        if is_tty:
-            # Overwritable progress line
-            print(f"{C.DIM}  ...  {label}{C.NC}", end="\r", flush=True)
-        # Non-TTY: skip STARTING lines entirely (no partial output)
-    elif report.result == WorktreeResult.CREATED:
-        if is_tty:
-            # Clear the STARTING line
-            print("\033[2K", end="")
-        print(f"{C.GREEN}create{C.NC} {label} -> {dest}")
-    elif report.result == WorktreeResult.SKIPPED_DRY_RUN:
-        # Shared by add, fetch and delete: the message carries the verb.
-        print(f"{C.CYAN}dry-run{C.NC} {label} -> {dest} {C.DIM}({report.message}){C.NC}")
-    elif report.result in (
-        WorktreeResult.SKIPPED_NOT_INSTALLED,
-        WorktreeResult.SKIPPED_NOT_GIT_REPO,
-        WorktreeResult.SKIPPED_NO_WORKTREE,
-        WorktreeResult.SKIPPED_CONTAINER,
-    ):
-        print(f"{C.YELLOW}skip{C.NC}   {label} {C.DIM}({report.message}){C.NC}")
-    elif report.result == WorktreeResult.CONFIGURED:
-        print(f"{C.CYAN}config{C.NC} {label} {C.DIM}({report.message}){C.NC}")
-    elif report.result == WorktreeResult.MTIMES_SYNCED:
-        print(f"{C.CYAN}mtimes{C.NC} {label} {C.DIM}({report.message}){C.NC}")
-    elif report.result == WorktreeResult.ANNEX_REPAIRED:
-        # Yellow, not cyan: the step succeeded, but the source dataset
-        # needs fixing, and the message says how.
-        print(f"{C.YELLOW}annex{C.NC}  {label} ({report.message})")
-    elif report.result == WorktreeResult.FETCHED:
-        if is_tty:
-            print("\033[2K", end="")
-        print(f"{C.GREEN}fetch{C.NC}  {label} {C.DIM}({report.message}){C.NC}")
-    elif report.result == WorktreeResult.SKIPPED_UP_TO_DATE:
-        print(f"{C.YELLOW}skip{C.NC}   {label} {C.DIM}({report.message}){C.NC}")
-    elif report.result == WorktreeResult.DELETED:
-        print(f"{C.PINK}delete{C.NC} {label} -> {dest}")
-    elif report.result == WorktreeResult.DELETED_BRANCH:
-        print(f"{C.PINK}delete{C.NC} {label} branch '{report.branch}' "
-              f"{C.DIM}(--keep-branch keeps it){C.NC}")
+
+def describe(report: WorktreeReport) -> tuple[str, str, str, str]:
+    """
+    ``(verb, colour, text, note)`` for one report, for both front-ends.
+
+    The note is the part shown dimmed, after the text. Not defined for
+    STARTING, which each front-end shows its own way.
+    """
+    verb, colour, show_destination = _STYLE[report.result]
+    text = report.dataset_path
+    if show_destination:
+        text += f" -> {report.destination}"
+    note = f"({report.message})" if report.message else ""
+    if report.result == WorktreeResult.DELETED_BRANCH:
+        text += f" branch '{report.branch}'"
+        note = "(--keep-branch keeps it)"
     elif report.result == WorktreeResult.FAILED:
-        if is_tty:
-            print("\033[2K", end="")
-        print(f"{C.RED}error{C.NC}  {label}: {report.message}", file=sys.stderr)
+        text, note = f"{text}: {report.message}", ""
+    elif report.result == WorktreeResult.ANNEX_REPAIRED and note:
+        text, note = f"{text} {note}", ""  # the message is the instruction
+    return verb, colour, text, note
+
+
+def _render_report(report: WorktreeReport) -> None:
+    """Render a single worktree report to stdout, or a failure to stderr."""
+    is_tty = sys.stdout.isatty()
+    if report.result == WorktreeResult.STARTING:
+        if is_tty:  # an overwritable progress line, and nothing at all otherwise
+            print(f"{C.DIM}  ...  {report.dataset_path}{C.NC}", end="\r", flush=True)
+        return
+
+    if is_tty:
+        print("\033[2K", end="")  # clear the progress line
+    verb, colour, text, note = describe(report)
+    pad = " " * max(1, 7 - len(verb))  # aligns the labels
+    note = f" {C.DIM}{note}{C.NC}" if note else ""
+    failed = report.result == WorktreeResult.FAILED
+    print(f"{getattr(C, colour.upper())}{verb}{C.NC}{pad}{text}{note}",
+          file=sys.stderr if failed else sys.stdout)
 
 
 def summary(
