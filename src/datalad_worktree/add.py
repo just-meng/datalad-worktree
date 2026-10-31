@@ -450,7 +450,8 @@ def create_nested_worktrees(
     # it, each subdataset's state -- and with a commit, the very set of them --
     # comes from what the parent dataset records. See recorded_hierarchy().
     start_points: dict[str, str] = {}
-    unavailable: list[tuple[str, str]] = []
+    # Why a subdataset is skipped, where "not installed" is not the whole story
+    unavailable: dict[str, str] = {}
     if follow_parent:
         superds_commit = at_commit or "HEAD"
         recorded = recorded_hierarchy(superds_path, superds_commit)
@@ -466,11 +467,9 @@ def create_nested_worktrees(
             if r.available:
                 start_points[r.rel_path] = r.commit
             else:
-                unavailable.append((
-                    r.rel_path,
-                    f"recorded at {r.commit[:8]} by '{r.parent}' but not "
-                    f"installed here",
-                ))
+                unavailable[r.rel_path] = (
+                    f"recorded at {r.commit[:8]} by '{r.parent}' but not installed here"
+                )
         if at_commit is not None:
             start_points["."] = at_commit
     else:
@@ -530,15 +529,6 @@ def create_nested_worktrees(
                              f"this subdataset; fetch it first"),
                 )
             return
-        for rel, why in unavailable:
-            yield WorktreeReport(
-                dataset_path=rel,
-                source=superds_path / rel,
-                destination=worktree_root / rel,
-                result=WorktreeResult.SKIPPED_NOT_INSTALLED,
-                branch=branch,
-                message=why,
-            )
 
     # ── Existing branches ────────────────────────────────────────────────
     # Every existing branch is moved: to this checkout's HEAD, or under
@@ -654,7 +644,7 @@ def create_nested_worktrees(
                 destination=dest_subds,
                 result=WorktreeResult.SKIPPED_NOT_INSTALLED,
                 branch=branch,
-                message="not installed",
+                message=unavailable.get(subds.rel_path, "not installed"),
             )
             continue
 
