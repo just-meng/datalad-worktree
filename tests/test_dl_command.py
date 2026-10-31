@@ -51,6 +51,17 @@ class TestWorktreeAdd:
             assert "worktree_root" in res
             assert res["type"] == "dataset"
 
+    def test_replacing_a_worktree_is_not_an_error(self, superds: dict):
+        """add deletes the old worktree first, and says so; that is no failure."""
+        wt_path = superds["wt_location"] / "dl-replace"
+        for _ in range(2):
+            results = _call_interface(
+                WorktreeAdd, worktree_path=str(wt_path), branch="runs",
+                dataset=str(superds["super"]), on_failure="ignore",
+            )
+
+        assert [r for r in results if r["status"] == "error"] == []
+
     def test_preflight_failure(self, superds: dict, tmp_path: Path):
         """Pre-flight failure produces error status results."""
         from tests.conftest import _git

@@ -50,6 +50,14 @@ try:
         note = f" {ac.color_word(note, ac.WHITE)}" if note else ""
         ui.message(f"{ac.color_word(verb, _COLOURS[colour])}{pad}{text}{note}")
 
+    def _status(result) -> str:
+        """The DataLad status of a ``WorktreeResult``, the same for every command."""
+        from datalad_worktree.core import SKIPPED_RESULTS, WorktreeResult
+
+        if result == WorktreeResult.FAILED:
+            return "error"
+        return "notneeded" if result in SKIPPED_RESULTS else "ok"
+
     def _summary(command: str, results) -> str:
         """``cli.summary`` over the reports these result dicts were made from."""
         from datalad_worktree.cli import summary
@@ -162,7 +170,7 @@ try:
             from datalad.distribution.dataset import require_dataset
 
             from datalad_worktree.add import create_nested_worktrees
-            from datalad_worktree.core import SKIPPED_RESULTS, WorktreeResult
+            from datalad_worktree.core import WorktreeResult
 
             ds = require_dataset(
                 dataset,
@@ -191,23 +199,11 @@ try:
                     ui.message(f"  ...  {report.dataset_path}")
                     continue
 
-                if report.result in (
-                    WorktreeResult.CREATED,
-                    WorktreeResult.CONFIGURED,
-                    WorktreeResult.MTIMES_SYNCED,
-                    WorktreeResult.ANNEX_REPAIRED,
-                ):
-                    status = "ok"
-                elif report.result in SKIPPED_RESULTS:
-                    status = "notneeded"
-                else:
-                    status = "error"
-
                 yield get_status_dict(
                     action="worktree-add",
                     ds=ds,
                     path=str(report.destination),
-                    status=status,
+                    status=_status(report.result),
                     message=report.message,
                     source=str(report.source),
                     dataset_path=report.dataset_path,
@@ -398,7 +394,6 @@ try:
         ):
             from datalad.distribution.dataset import require_dataset
 
-            from datalad_worktree.core import WorktreeResult
             from datalad_worktree.delete import delete_nested_worktrees
 
             ds = require_dataset(
@@ -414,21 +409,11 @@ try:
                 force=force,
                 dry_run=dry_run,
             ):
-                if report.result in (WorktreeResult.DELETED,
-                                     WorktreeResult.SKIPPED_DRY_RUN):
-                    status = "ok"
-                elif report.result == WorktreeResult.DELETED_BRANCH:
-                    status = "ok"
-                elif report.result == WorktreeResult.SKIPPED_NO_WORKTREE:
-                    status = "notneeded"
-                else:
-                    status = "error"
-
                 yield get_status_dict(
                     action="worktree-delete",
                     ds=ds,
                     path=str(report.destination),
-                    status=status,
+                    status=_status(report.result),
                     message=report.message,
                     dataset_path=report.dataset_path,
                     branch=report.branch,
@@ -499,7 +484,6 @@ try:
         @eval_results
         def __call__(target=None, dataset=None, dry_run=False,
                      no_mtimes=False):
-            from datalad_worktree.core import SKIPPED_RESULTS, WorktreeResult
             from datalad_worktree.fetch import (
                 fetch_nested_worktrees,
                 resolve_fetch_source,
@@ -514,19 +498,10 @@ try:
                 dry_run=dry_run,
                 preserve_mtimes=not no_mtimes,
             ):
-                if report.result in (
-                    WorktreeResult.FETCHED, WorktreeResult.MTIMES_SYNCED,
-                ):
-                    status = "ok"
-                elif report.result in SKIPPED_RESULTS:
-                    status = "notneeded"
-                else:
-                    status = "error"
-
                 yield get_status_dict(
                     action="worktree-fetch",
                     path=str(report.destination),
-                    status=status,
+                    status=_status(report.result),
                     message=report.message,
                     source=str(report.source),
                     dataset_path=report.dataset_path,
