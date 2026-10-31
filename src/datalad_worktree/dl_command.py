@@ -75,8 +75,8 @@ try:
 
         Creates a git worktree for the superdataset and every installed
         subdataset, mirroring the nested structure under a new root
-        directory. Each worktree checks out (or creates) the specified
-        branch.
+        directory. Each worktree is on the specified branch, created where
+        it is missing and reset to the dataset's HEAD where it exists.
 
         Runs a pre-flight check before creating anything. If any dataset
         would fail (e.g. branch already checked out elsewhere), no
