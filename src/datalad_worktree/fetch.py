@@ -254,8 +254,41 @@ def collisions(main: Path, branch: str) -> set[str]:
     is reported -- which is what lets the main checkout carry unrelated
     work-in-progress (say, development in a ``code/`` subdataset) while
     results are shipped in from a worktree.
+
+    An unstaged deletion is not an obstacle either, because git overwrites it
+    in both a fast-forward and a merge. The deleted content is still in
+    ``HEAD``, so nothing is lost. Git refuses a staged deletion, a
+    modification (staged or not) and a typechange such as ``git annex
+    unlock``. Those stay collisions. Snakemake depends on the exception: it
+    deletes a stale output in the main checkout before running the job, so
+    each rerun shipped from a worktree arrives at an unstaged deletion of
+    exactly the paths it brings. ``dirty_paths()`` must keep counting
+    deletions, because the mtime rules use it, so the exception lives here.
     """
-    return incoming_paths(main, branch) & dirty_paths(main)
+    return incoming_paths(main, branch) & (dirty_paths(main) - unstaged_deletions(main))
+
+
+def unstaged_deletions(main: Path) -> set[str]:
+    """
+    Tracked paths deleted from the working tree while the index still
+    matches ``HEAD``: ``git status`` code `` D``.
+
+    A path that is also staged differently (``MD``) is left out, since its
+    index entry holds content that ``HEAD`` doesn't have.
+    """
+    deleted = _git(
+        main, "diff", "--name-only", "-z", "--diff-filter=D",
+        "--ignore-submodules=all",
+    )
+    staged = _git(
+        main, "diff", "--cached", "--name-only", "-z", "--ignore-submodules=all",
+    )
+    if deleted.returncode != 0 or staged.returncode != 0:
+        return set()
+    return (
+        {p for p in deleted.stdout.split("\0") if p}
+        - {p for p in staged.stdout.split("\0") if p}
+    )
 
 
 def preflight(pairs: list[DatasetPair]) -> list[tuple[str, str]]:

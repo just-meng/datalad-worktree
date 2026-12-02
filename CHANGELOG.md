@@ -15,6 +15,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ### Fixed
 
+- `fetch` no longer refuses to overwrite an unstaged deletion, which `git merge` itself overwrites. Snakemake deletes stale outputs before rerunning a job, so every rerun shipped from a worktree was refused with "fetching would overwrite uncommitted changes".
 - `add` repairs annexed files that would otherwise be broken links in the new worktree, when the dataset has lost git-annex's hooks and attributes, and says to run `git annex init` there.
 
 ## 0.4.0 (2026-10-05)
