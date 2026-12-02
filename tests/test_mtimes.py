@@ -15,7 +15,25 @@ from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.mtimes import (
     SNAKEMAKE_TIMESTAMP,
     copy_mtimes,
+    parent_dirs,
 )
+
+
+@pytest.mark.parametrize(("paths", "expected"), [
+    ([], []),
+    (["top.txt"], []),
+    (["a/b/c.txt"], ["a/b", "a"]),
+    # A shared ancestor seen earlier must not cut off later paths.
+    (["a/x.txt", "a/b/c.txt", "z/y.txt"], ["a/b", "a", "z"]),
+    (["a/b/c/d.txt", "a/e.txt"], ["a/b/c", "a/b", "a"]),
+])
+def test_parent_dirs(paths: list[str], expected: list[str]):
+    """Every containing directory once, deepest first, root excluded."""
+    dirs = parent_dirs(paths)
+    assert sorted(dirs) == sorted(expected)
+    depths = [d.count("/") for d in dirs]
+    assert depths == sorted(depths, reverse=True)
+
 
 # Two fixed, well-separated timestamps. The "output" is deliberately newer
 # than the "script": that ordering is the up-to-date state a make-style
