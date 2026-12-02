@@ -239,6 +239,20 @@ def build_parser():
         help="path to the checkout to fetch into (default: current directory)",
     )
 
+    # ── exec ─────────────────────────────────────────────────────────────
+    exec_p = sub.add_parser(
+        "exec",
+        help="run a command in a throwaway worktree, then fetch its commits",
+    )
+    exec_p.add_argument(
+        "-d", "--dataset", type=Path, default=None,
+        help="path to the superdataset root (default: current directory)",
+    )
+    exec_p.add_argument(
+        "cmd", nargs=argparse.REMAINDER, metavar="-- command",
+        help="the command to run at the worktree's root",
+    )
+
     # ── delete ───────────────────────────────────────────────────────────
     del_p = sub.add_parser(
         "delete",
@@ -364,6 +378,21 @@ def _cmd_list(args) -> int:
     return 0
 
 
+def _cmd_exec(args) -> int:
+    from contextlib import redirect_stdout
+
+    from datalad_worktree.exec_cmd import exec_in_worktree
+
+    command = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
+    if not command:
+        return _error(ValueError("no command given"))
+    # Reports go to stderr; stdout belongs to the command.
+    with redirect_stdout(sys.stderr):
+        return exec_in_worktree(
+            (args.dataset or Path.cwd()).resolve(), command, _render_report,
+        )
+
+
 def _cmd_path(branch: str) -> int:
     from datalad_worktree.path_cmd import find_worktree_path
 
@@ -379,7 +408,10 @@ def _cmd_path(branch: str) -> int:
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 # Also what tells a subcommand from a branch name; see main().
-_HANDLERS = {"add": _cmd_add, "list": _cmd_list, "fetch": _cmd_fetch, "delete": _cmd_delete}
+_HANDLERS = {
+    "add": _cmd_add, "list": _cmd_list, "fetch": _cmd_fetch,
+    "delete": _cmd_delete, "exec": _cmd_exec,
+}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -40,6 +40,19 @@ Each is on branch `runs`, starting from that dataset's current state, even if `r
 
 `fetch` brings the worktree's commits back into each dataset's main checkout, then copies their mtimes across. `delete` removes the worktree from every dataset along with its branch, and refuses when the worktree contains unfetched commits.
 
+## Parallel jobs: `worktree exec`
+
+`datalad run` jobs can't run in parallel in one checkout. Two commits collide on git's index lock, and `datalad run` mistakes another job's commit for one its own command made, because HEAD moved while it ran. `worktree exec -- <command>` gives a job a throwaway worktree of its own. It creates the worktree, runs the command there, fetches the results and deletes the worktree. Only creating, fetching and deleting take a lock, so the commands run in parallel. A failed job's worktree is kept in `.git/worktree-exec/` for inspection.
+
+With Snakemake, use it through the executor plugin [snakemake-executor-plugin-worktree](https://github.com/just-meng/snakemake-executor-plugin-worktree), not in the rules. The plugin runs each job's own Snakemake process inside the job's worktree. Snakemake then deletes stale outputs there, as it would in place, and your rules stay plain `datalad run`:
+
+```bash
+snakemake --executor worktree -j 8
+```
+
+> [!IMPORTANT]
+> **A job runs on the committed state (HEAD), not on your working tree.** Uncommitted edits in the main checkout are invisible to it, so a run record never describes code or data the job didn't actually see. Commit before you run.
+
 ## Highlights
 
 - **mtimes are preserved in both directions** — creating a worktree and fetching from one — so staleness detection keeps working and finished work is not recomputed. A file inherits a timestamp only when its content is identical on both sides, matched by git's content hash rather than by filename. Snakemake's untracked `.snakemake_timestamp` markers travel too, so an output marked up to date with `snakemake --touch` stays up to date.
@@ -72,11 +85,12 @@ uv sync         # --dev for the test suite
 worktree add <branch> <worktree-path>   # create nested worktrees
 worktree fetch [target]                 # bring commits and mtimes into the checkout you stand in
 worktree delete <target>                # remove worktrees, deepest-first
+worktree exec -- <command>              # run a command in a throwaway worktree, fetch, delete
 worktree list                           # show worktrees across the hierarchy (also the default)
 worktree <branch>                       # print the worktree's path: cd (worktree runs)
 ```
 
-Installed as a DataLad extension — that is, into the same environment as DataLad, as above — each of the first four is also available as `datalad worktree-add`, `worktree-list`, `worktree-delete`, `worktree-fetch`. Installed standalone, only the `worktree` command exists.
+Installed as a DataLad extension — that is, into the same environment as DataLad, as above — each of the first five is also available as `datalad worktree-add`, `worktree-list`, `worktree-delete`, `worktree-fetch`, `worktree-exec`. Installed standalone, only the `worktree` command exists.
 
 Flags and behaviour: [docs/cli.md](docs/cli.md). Why it works the way it does: [docs/design.md](docs/design.md).
 
