@@ -103,7 +103,7 @@ worktree fetch             # new code and inputs in
   - Where your side has no commits of its own, the fetch fast-forwards.
   - Where both sides have commits, it merges (git >= 2.38; older git refuses).
   - Where the merge would conflict, it refuses and names the paths. The usual case is both sides having moved the same subdataset.
-- Uncommitted changes block it only where the fetch would overwrite them, and those paths are named.
+- Uncommitted changes block it only where the fetch would overwrite them, and those paths are named. As with `git merge`, a tracked file deleted without staging the deletion doesn't block it. The fetch brings the file back with the incoming content. So a Snakemake rerun, which deletes stale outputs before its jobs run, can still be fetched.
 - A dataset the worktree never changed is skipped.
 - A detached HEAD in any of the worktree's datasets refuses the whole fetch.
 

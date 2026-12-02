@@ -301,6 +301,72 @@ class TestPreflightRefuses:
         assert _head(main_sub) == before_sub
 
 
+def _change_locally(path: Path, change: str) -> None:
+    """Leave ``path`` with one kind of uncommitted change in its repository."""
+    repo = path.parent
+    while not (repo / ".git").exists():
+        repo = repo.parent
+    rel = str(path.relative_to(repo))
+    if change == "deleted":
+        # What Snakemake does to a stale output before rerunning its job.
+        path.unlink()
+    elif change == "staged deletion":
+        _git(repo, "rm", "-q", rel)
+    elif change == "modified":
+        _rewrite(path, b"hand-edited, uncommitted")
+    elif change == "unlocked":
+        # A typechange: what `datalad run` does to an output before writing it.
+        ds = Dataset(str(repo))
+        ds.get(path=str(path), result_renderer="disabled")
+        ds.unlock(path=str(path), result_renderer="disabled")
+
+
+@pytest.mark.parametrize("where", ["subdataset, fast-forward", "superdataset, merge"])
+@pytest.mark.parametrize(("change", "fetched"), [
+    ("deleted", True),
+    ("staged deletion", False),
+    ("modified", False),
+    ("unlocked", False),
+])
+def test_fetch_overwrites_a_local_change_exactly_when_git_would(
+    shipping_ds: dict, where: str, change: str, fetched: bool,
+):
+    """
+    Git overwrites an unstaged deletion of a tracked path, and refuses every
+    other uncommitted change to a path the incoming commits touch. Fetch
+    follows the same rule. A Snakemake rerun depends on this: Snakemake
+    deletes a stale output in the main checkout before the job regenerates
+    it in a worktree.
+    """
+    main, wt = shipping_ds["main"], shipping_ds["wt"]
+    if where.startswith("subdataset"):
+        target = OUTPUT_FILE
+        _run_in_worktree(shipping_ds, identical=False)
+    else:
+        target = INPUT_FILE  # any tracked superdataset file the job rewrites
+        _rewrite(wt / target, b"regenerated")
+        Dataset(str(wt)).save(message="regenerate", result_renderer="disabled")
+        (main / "notes.md").write_text("another job's result\n")
+        Dataset(str(main)).save(message="diverge", result_renderer="disabled")
+    repo = main / "derived" if target == OUTPUT_FILE else main
+    before = _head(repo)
+    _change_locally(main / target, change)
+    status_before = _git(repo, "status", "--porcelain").stdout
+
+    reports = _fetch(shipping_ds)
+
+    failed = [r for r in reports if r.result == WorktreeResult.FAILED]
+    if fetched:
+        assert not failed
+        assert (main / target).read_bytes() == (wt / target).read_bytes()
+        assert _git(repo, "status", "--porcelain").stdout == ""
+    else:
+        assert failed
+        assert all("would overwrite uncommitted changes" in r.message for r in failed)
+        assert _head(repo) == before
+        assert _git(repo, "status", "--porcelain").stdout == status_before
+
+
 class TestFetchGuards:
 
     def test_dry_run_changes_nothing(self, shipping_ds: dict):
