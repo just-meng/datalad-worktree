@@ -50,7 +50,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import Iterable, Iterator
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from datalad_worktree.core import (
     WorktreeReport,
@@ -265,17 +265,26 @@ def shared_paths(reference: Path, worktree: Path) -> tuple[list[str], list[str]]
 
 
 def parent_dirs(paths: Iterable[str]) -> list[str]:
-    """Every directory containing one of ``paths``, deepest first, root excluded."""
+    """
+    Every directory containing one of ``paths``, deepest first, root excluded.
+
+    Plain string slicing, not ``PurePosixPath``: this runs over every tracked
+    path, and pathlib's object overhead made it about 1 s per 30k paths. A
+    directory already seen has had its ancestors added, so the walk stops
+    there.
+    """
     dirs: set[str] = set()
     for path in paths:
-        parent = PurePosixPath(path).parent
-        while str(parent) != ".":
-            dirs.add(str(parent))
-            parent = parent.parent
+        parent = path
+        while (cut := parent.rfind("/")) > 0:
+            parent = parent[:cut]
+            if parent in dirs:
+                break
+            dirs.add(parent)
     return sorted(dirs, key=lambda d: (d.count("/"), d), reverse=True)
 
 
-def _stamp(source: Path, target: Path) -> bool:
+def _stamp(source: str, target: str) -> bool:
     """
     Copy one path's atime/mtime. Returns whether it happened.
 
@@ -295,10 +304,10 @@ def _stamp(source: Path, target: Path) -> bool:
     return True
 
 
-def _copy(source: Path, target: Path) -> bool:
+def _copy(source: str, target: str) -> bool:
     """Copy one untracked file, mtime included. Returns whether it happened."""
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copy2(source, target, follow_symlinks=False)
     except OSError as error:
         logger.debug("Could not copy %s -> %s: %s", source, target, error)
@@ -316,9 +325,10 @@ def _timestamp_markers(reference: Path, dirs: list[str]) -> list[str]:
     has it: Snakemake there falls back to the directory mtime, which ``--touch``
     never moved, and reruns a job the reference considers up to date.
     """
+    ref = os.fspath(reference)
     return [
         f"{d}/{SNAKEMAKE_TIMESTAMP}" for d in dirs
-        if (reference / d / SNAKEMAKE_TIMESTAMP).is_file()
+        if os.path.isfile(f"{ref}/{d}/{SNAKEMAKE_TIMESTAMP}")
     ]
 
 
@@ -392,8 +402,11 @@ def copy_mtimes(reference: Path, worktree: Path) -> dict[str, int]:
         ("files", _stamp, files),
         ("dirs", _stamp, dirs),
     ]
+    # String joins, not Path objects: this runs once per tracked path, and
+    # pathlib's overhead was most of the cost (2.5 s of 5.6 s for 84k paths).
+    ref, wt = os.fspath(reference), os.fspath(worktree)
     return {
-        name: sum(carry(reference / path, worktree / path) for path in paths)
+        name: sum(carry(f"{ref}/{path}", f"{wt}/{path}") for path in paths)
         for name, carry, paths in steps
     }
 

@@ -11,6 +11,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ### Changed
 
+- Copying mtimes, in `add` and `fetch`, is about 4x faster: 5.5 s to 1.2 s for 42k tracked files. It now joins paths as strings instead of building `pathlib` objects for each one.
 - A directory's mtime is copied only if no tracked file inside it differs between the two sides.
 - Python API: `mtimes.resolve_worktree_target()` is gone, and `main_working_tree()` moves to `fetch`; `fetch.resolve_fetch_source()` resolves a worktree path or branch.
 
