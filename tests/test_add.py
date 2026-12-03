@@ -9,9 +9,7 @@ import pytest
 from datalad.distribution.dataset import Dataset
 
 
-from datalad_worktree.add import (
-    create_nested_worktrees,
-)
+from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.core import WorktreeReport, WorktreeResult
 from tests.conftest import _git
 
@@ -37,7 +35,6 @@ def _succeeded(reports: list[WorktreeReport]) -> list[WorktreeReport]:
 
 def _failed(reports: list[WorktreeReport]) -> list[WorktreeReport]:
     return [r for r in reports if r.result == WorktreeResult.FAILED]
-
 
 
 class TestCreateNestedWorktrees:
@@ -72,8 +69,9 @@ class TestCreateNestedWorktrees:
         for rel in (".", "sub-01", "sub-01/derivatives", "sub-02"):
             assert _branch_of(wt_root / rel) == branch, rel
 
-    def test_uninstalled_subdataset_skipped(self, superds: dict):
-        """An uninstalled subdataset is skipped, not fatal."""
+    @pytest.mark.parametrize("follow_parent", [False, True])
+    def test_uninstalled_subdataset_skipped_once(self, superds: dict, follow_parent):
+        """An uninstalled subdataset is skipped, not fatal, and reported once."""
         git_entry = superds["sub02"] / ".git"
         if git_entry.is_file():
             git_entry.unlink()
@@ -84,10 +82,11 @@ class TestCreateNestedWorktrees:
             superds_path=superds["super"],
             worktree_path=superds["wt_location"] / "test-wt",
             branch="feat/skip",
+            follow_parent=follow_parent,
         )
         assert _all_ok(reports)
-        skipped = [r for r in reports if r.dataset_path == "sub-02"]
-        assert skipped[0].result == WorktreeResult.SKIPPED_NOT_INSTALLED
+        assert [r.result for r in reports if r.dataset_path == "sub-02"] == \
+            [WorktreeResult.SKIPPED_NOT_INSTALLED]
 
     @pytest.mark.requires_review
     @pytest.mark.parametrize("annex_setup", ["intact", "hooks and attributes lost"])

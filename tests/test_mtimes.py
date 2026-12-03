@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,7 +15,6 @@ from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.mtimes import (
     SNAKEMAKE_TIMESTAMP,
     copy_mtimes,
-    resolve_worktree_target,
 )
 
 # Two fixed, well-separated timestamps. The "output" is deliberately newer
@@ -110,9 +108,6 @@ def _add(pipeline_ds: dict, name: str, branch: str, **kwargs) -> Path:
     return worktree
 
 
-# ── Parsing helpers ──────────────────────────────────────────────────────────
-
-
 class TestUnlockedAnnexFiles:
     """
     Unlocked annexed files must never be stamped.
@@ -153,18 +148,12 @@ class TestUnlockedAnnexFiles:
 
 class TestCreateNestedWorktreesMtimes:
     def test_tracked_paths_keep_their_mtime(self, pipeline_ds: dict):
+        """Files in every dataset, and directories: directory() outputs read their own."""
         worktree = _add(pipeline_ds, "wt", "feat/mtimes")
 
-        for rel in ("out.txt", "results/table.csv", "code/script.py"):
+        for rel in ("out.txt", "results/table.csv", "code/script.py", "results"):
             assert os.lstat(worktree / rel).st_mtime_ns == \
                 os.lstat(pipeline_ds["super"] / rel).st_mtime_ns, rel
-
-    def test_directory_mtimes_are_copied(self, pipeline_ds: dict):
-        """Snakemake's directory() outputs read the directory's own mtime."""
-        worktree = _add(pipeline_ds, "wt", "feat/mtimes")
-
-        assert os.lstat(worktree / "results").st_mtime_ns == \
-            os.lstat(pipeline_ds["super"] / "results").st_mtime_ns
 
     def test_snakemake_touch_survives_into_the_worktree(self, pipeline_ds: dict):
         """
@@ -396,15 +385,3 @@ class TestSnakemakeRecords:
 
         assert (worktree / record.relative_to(superds)).read_text() == \
             record.read_text()
-
-
-class TestResolveWorktreeTarget:
-    """A target is a worktree path or a branch name, as `delete` reads it."""
-
-    def test_stale_worktree_is_pruned_before_lookup(self, pipeline_ds: dict):
-        """A directory removed with rm -rf must not resolve."""
-        worktree = _add(pipeline_ds, "wt", "runs")
-        shutil.rmtree(worktree)
-
-        with pytest.raises(ValueError, match="no worktree on branch 'runs'"):
-            resolve_worktree_target(target="runs", dataset=pipeline_ds["super"])

@@ -1,5 +1,5 @@
 """
-Preserve file mtimes when creating a worktree.
+Carry file mtimes between a worktree and the checkout it was made from.
 
 A freshly checked-out worktree gives every file the time it was written, so
 the mtime *ordering* between inputs and outputs -- which for a make-style
@@ -10,7 +10,8 @@ subdataset ends up newer than every derived output in the superdataset, i.e.
 exactly the "all your code changed" signal.
 
 This module copies each file's mtime from the working tree the worktree was
-created from, as the final step of ``worktree add``.
+created from, as the final step of ``worktree add``, and back the other way
+as the final step of ``worktree fetch``.
 
 Three properties keep it safe:
 
@@ -54,11 +55,8 @@ from pathlib import Path, PurePosixPath
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
-    git_branch_checked_out_at,
-    git_worktree_prune,
-    validate_superds,
+    git,
 )
-from datalad_worktree.discovery import is_git_repo_root
 
 logger = logging.getLogger(__name__)
 
@@ -88,15 +86,6 @@ SNAKEMAKE_METADATA = Path(".snakemake", "metadata")
 SNAKEMAKE_INCOMPLETE = Path(".snakemake", "incomplete")
 
 
-def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run a git command in ``repo_path``."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-    )
-
-
 def _tracked_entries(repo_path: Path) -> list[tuple[str, str, int, str]]:
     """
     ``(mode, oid, size, path)`` for every tracked blob at HEAD.
@@ -104,7 +93,7 @@ def _tracked_entries(repo_path: Path) -> list[tuple[str, str, int, str]]:
     ``-l`` adds the blob size, which is what lets the annex-pointer check
     below reject almost everything without reading any content.
     """
-    result = _git(repo_path, "ls-tree", "-r", "-l", "-z", "HEAD")
+    result = git(repo_path, "ls-tree", "-r", "-l", "-z", "HEAD")
     if result.returncode != 0:
         logger.debug("ls-tree failed in %s: %s", repo_path, result.stderr.strip())
         return []
@@ -124,16 +113,6 @@ def _tracked_entries(repo_path: Path) -> list[tuple[str, str, int, str]]:
             continue
         entries.append((mode, oid, int(raw_size) if raw_size.isdigit() else 0, path))
     return entries
-
-
-def tracked_blobs(repo_path: Path) -> dict[str, str]:
-    """
-    Map tracked path -> blob OID at HEAD, for one working tree.
-
-    Submodule gitlinks are dropped; everything left is a regular file, an
-    executable, or a symlink -- all of which have an mtime of their own.
-    """
-    return {path: oid for _mode, oid, _size, path in _tracked_entries(repo_path)}
 
 
 def _blob_heads(repo_path: Path, oids: list[str]) -> dict[str, bytes]:
@@ -173,26 +152,11 @@ def _blob_heads(repo_path: Path, oids: list[str]) -> dict[str, bytes]:
     return heads
 
 
-def _unlocked_from_entries(
-    repo_path: Path,
-    entries: list[tuple[str, str, int, str]],
+def unlocked_annex_paths(
+    repo_path: Path, entries: list[tuple[str, str, int, str]],
 ) -> set[str]:
-    """``unlocked_annex_paths`` given an already-read entry list."""
-    candidates = [
-        (oid, path)
-        for mode, oid, size, path in entries
-        if mode in _FILE_MODES and 0 < size <= _POINTER_MAX_BYTES
-    ]
-    heads = _blob_heads(repo_path, [oid for oid, _ in candidates])
-    return {
-        path for oid, path in candidates
-        if heads.get(oid, b"").startswith(_POINTER_PREFIX)
-    }
-
-
-def unlocked_annex_paths(repo_path: Path) -> set[str]:
     """
-    Tracked paths that are *unlocked* annexed files.
+    Which of ``repo_path``'s ``_tracked_entries`` are *unlocked* annexed files.
 
     git-annex tracks a file either locked -- a symlink into
     ``.git/annex/objects`` -- or unlocked, committed as a regular file whose
@@ -214,7 +178,16 @@ def unlocked_annex_paths(repo_path: Path) -> set[str]:
     object, so ``os.utime`` would move the object's own mtime -- precisely
     what ``follow_symlinks=False`` protects against for locked files.
     """
-    return _unlocked_from_entries(repo_path, _tracked_entries(repo_path))
+    candidates = [
+        (oid, path)
+        for mode, oid, size, path in entries
+        if mode in _FILE_MODES and 0 < size <= _POINTER_MAX_BYTES
+    ]
+    heads = _blob_heads(repo_path, [oid for oid, _ in candidates])
+    return {
+        path for oid, path in candidates
+        if heads.get(oid, b"").startswith(_POINTER_PREFIX)
+    }
 
 
 def dirty_paths(repo_path: Path) -> set[str]:
@@ -226,7 +199,7 @@ def dirty_paths(repo_path: Path) -> set[str]:
     in the working tree still has the *committed* blob that the worktree
     checked out.
     """
-    result = _git(
+    result = git(
         repo_path,
         "status", "--porcelain", "-z", "-uno", "--ignore-submodules=all",
     )
@@ -275,10 +248,10 @@ def shared_paths(reference: Path, worktree: Path) -> tuple[list[str], list[str]]
         return [], []
 
     ref_blobs = {path: oid for _mode, oid, _size, path in ref_entries}
-    wt_blobs = tracked_blobs(worktree)
+    wt_blobs = {path: oid for _mode, oid, _size, path in _tracked_entries(worktree)}
     dirty = dirty_paths(reference) | dirty_paths(worktree)
     # Same blob on both sides, so the reference's lock state is the worktree's.
-    unlocked = _unlocked_from_entries(reference, ref_entries)
+    unlocked = unlocked_annex_paths(reference, ref_entries)
 
     identical = {
         path for path, oid in ref_blobs.items()
@@ -451,72 +424,3 @@ def sync_dataset(
     shown = ", ".join(f"{n} {name}" for name, n in counts.items()
                       if n or name in ("files", "dirs"))
     yield report(WorktreeResult.MTIMES_SYNCED, f"{shown} from {source}")
-
-
-def main_working_tree(worktree_path: Path) -> Path | None:
-    """
-    The working tree a *superdataset* worktree was created from.
-
-    Only sound for the superdataset. For a subdataset whose ``.git`` is a
-    gitlink into ``<super>/.git/modules/<name>``, git reports that git
-    directory as the repository's main worktree -- it is not a working tree
-    at all, and its parent is not the subdataset. Subdatasets are therefore
-    mapped by relative path against the resolved superdataset instead.
-    """
-    result = _git(worktree_path, "rev-parse", "--git-common-dir")
-    if result.returncode != 0:
-        return None
-
-    common = Path(result.stdout.strip())
-    if not common.is_absolute():
-        common = (worktree_path / common).resolve()
-    if common.name != ".git":
-        return None
-
-    candidate = common.parent
-    return candidate if is_git_repo_root(candidate) else None
-
-
-def resolve_worktree_target(
-    target: str | None = None,
-    dataset: Path | None = None,
-) -> Path:
-    """
-    Resolve a worktree path *or* a branch name to a worktree root.
-
-    Mirrors how ``worktree delete`` reads its target: an existing path is
-    taken as one, anything else is looked up as a branch. The branch lookup
-    runs against ``dataset`` (default: the current directory) and works
-    from inside another worktree too, since ``git worktree list`` reports
-    every worktree of the repository.
-
-    Only the worktree is resolved here, never the reference to copy from.
-    Looking a branch up from a *sibling* worktree would otherwise make that
-    sibling the reference, when what is wanted is always the main working
-    tree -- which ``main_working_tree`` detects from the target itself.
-
-    Raises
-    ------
-    ValueError
-        If no worktree can be found for ``target``.
-    """
-    if target is None:
-        return Path.cwd()
-
-    if Path(target).exists():
-        return Path(target).resolve()
-
-    # Not a path, so read it as a branch name.
-    dataset_root = validate_superds(dataset or Path.cwd())
-    # A directory removed with `rm -rf` lingers in git's administrative
-    # data; drop it before trusting the lookup.
-    git_worktree_prune(dataset_root)
-
-    worktree_root = git_branch_checked_out_at(dataset_root, target)
-    if worktree_root is None:
-        raise ValueError(
-            f"no worktree on branch '{target}' in {dataset_root}, "
-            f"and no such path"
-        )
-
-    return worktree_root.resolve()

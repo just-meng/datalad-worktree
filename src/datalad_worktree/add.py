@@ -14,17 +14,19 @@ from datalad_worktree.container import configure_dataset
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    commits_ahead,
+    git,
     git_branch_checked_out_at,
     git_branch_exists,
     git_current_branch,
     git_worktree_list,
+    is_git_repo,
     validate_superds,
 )
 from datalad_worktree.discovery import (
     SubDataset,
     commit_present,
     discover_subdatasets,
-    is_git_repo,
     recorded_hierarchy,
 )
 from datalad_worktree.fetch import fast_forward_state
@@ -118,14 +120,9 @@ def _repair_annex_layout(
     false: git-annex leaves ``.git`` a file there, and annexed files are
     unlocked rather than symlinks.
     """
-    def git(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["git", "-C", str(worktree), *args], capture_output=True, text=True,
-        )
-
-    if git("config", "--get", "annex.version").returncode != 0:
+    if git(worktree, "config", "--get", "annex.version").returncode != 0:
         return
-    if git("config", "--type=bool", "core.symlinks").stdout.strip() == "false":
+    if git(worktree, "config", "--type=bool", "core.symlinks").stdout.strip() == "false":
         return
     if (worktree / ".git" / "annex").is_dir():
         return
@@ -140,7 +137,7 @@ def _repair_annex_layout(
             message=message,
         )
 
-    repair = git("annex", "smudge", "--update")
+    repair = git(worktree, "annex", "smudge", "--update")
     if repair.returncode != 0 or not (worktree / ".git" / "annex").is_dir():
         detail = repair.stderr.strip() or ".git/annex still does not resolve"
         yield report(
@@ -161,7 +158,7 @@ def _repair_annex_layout(
 
 def _prepare_destination(dest_path: Path) -> None:
     """
-    Prepare the destination path for a subdataset worktree.
+    Prepare the destination path for a worktree.
 
     When the parent worktree is created, git may place a gitlink file or an
     empty directory at the subdataset mount point. We need to remove that
@@ -169,38 +166,25 @@ def _prepare_destination(dest_path: Path) -> None:
     """
     if not dest_path.exists():
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        return
-
-    if dest_path.is_file():
-        content = dest_path.read_text().strip()
-        if content.startswith("gitdir:"):
-            logger.debug("Removing gitlink placeholder at %s", dest_path)
-        else:
-            logger.debug("Removing file at %s (not a gitlink)", dest_path)
+    elif dest_path.is_file():
+        logger.debug("Removing placeholder file at %s", dest_path)
         dest_path.unlink()
     elif dest_path.is_dir():
         entries = list(dest_path.iterdir())
-        if len(entries) == 0:
-            logger.debug("Removing empty directory at %s", dest_path)
-            dest_path.rmdir()
-        elif len(entries) == 1 and entries[0].name == ".git":
-            logger.debug("Removing .git entry and empty dir at %s", dest_path)
-            if entries[0].is_file():
-                entries[0].unlink()
-            else:
-                shutil.rmtree(entries[0])
-            dest_path.rmdir()
-        else:
+        if entries and [e.name for e in entries] != [".git"]:
             logger.warning(
                 "Destination %s exists and is non-empty; git worktree add may fail",
                 dest_path,
             )
+            return
+        logger.debug("Removing placeholder directory at %s", dest_path)
+        for entry in entries:
+            entry.unlink() if entry.is_file() else shutil.rmtree(entry)
+        dest_path.rmdir()
 
 
 def existing_worktrees(
-    superds_path: Path,
-    worktree_root: Path,
-    subdatasets: list[SubDataset],
+    worktree_root: Path, datasets: list[SubDataset],
 ) -> list[tuple[str, Path, Path]]:
     """
     ``(dataset_path, repo, worktree)`` for destinations git already knows.
@@ -210,74 +194,28 @@ def existing_worktrees(
     ``--force`` replaces worktrees, it does not delete arbitrary directories.
     """
     found: list[tuple[str, Path, Path]] = []
-    candidates = [(".", superds_path, worktree_root)]
-    candidates += [
-        (s.rel_path, s.abs_path, worktree_root / s.rel_path)
-        for s in subdatasets if s.installed and is_git_repo(s.abs_path)
-    ]
-    for dataset_path, repo, destination in candidates:
-        known = {entry.path.resolve() for entry in git_worktree_list(repo)}
+    for ds in datasets:
+        destination = worktree_root / ds.rel_path
+        known = {entry.path.resolve() for entry in git_worktree_list(ds.abs_path)}
         if destination.exists() and destination.resolve() in known:
-            found.append((dataset_path, repo, destination))
+            found.append((ds.rel_path, ds.abs_path, destination))
     return found
 
 
-def branch_presence(
-    superds_path: Path,
-    branch: str,
-    subdatasets: list[SubDataset],
-) -> list[tuple[str, Path, bool]]:
+def unmerged_branches(datasets: list[SubDataset], branch: str) -> list[tuple[str, str]]:
     """
-    ``(dataset_path, repo, whether branch exists there)`` per dataset.
-
-    Covers exactly the datasets a worktree will be created for: the
-    superdataset and every installed subdataset.
-    """
-    rows = [(".", superds_path, git_branch_exists(superds_path, branch))]
-    rows += [
-        (s.rel_path, s.abs_path, git_branch_exists(s.abs_path, branch))
-        for s in subdatasets if s.installed and is_git_repo(s.abs_path)
-    ]
-    return rows
-
-
-def branch_beyond_head(repo_path: Path, branch: str) -> int | None:
-    """
-    How many commits ``branch`` holds that ``HEAD`` does not.
-
-    ``None`` when git cannot say, which callers treat like unmerged work: a
-    reset moves the branch pointer, so refusing on an unanswered question is
-    the safe direction.
-    """
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-list", "--count", f"HEAD..{branch}"],
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        return None
-    try:
-        return int(result.stdout.strip())
-    except ValueError:
-        return None
-
-
-def unmerged_branches(
-    rows: list[tuple[str, Path, bool]],
-    to_reset: set[str],
-    branch: str,
-) -> list[tuple[str, str]]:
-    """
-    Which branches about to be reset still hold commits their checkout lacks.
+    Which existing branches, about to be reset, still hold commits their checkout lacks.
 
     That is a finished run whose results were never fetched, so resetting the
-    branch would orphan them. Refused unless ``--force``.
+    branch would orphan them. Refused unless ``--force``, and so is a branch
+    git cannot count: a reset moves the branch pointer, so refusing on an
+    unanswered question is the safe direction.
     """
     blocked: list[tuple[str, str]] = []
-    for dataset_path, repo, _has in rows:
-        if dataset_path not in to_reset:
+    for ds in datasets:
+        if not git_branch_exists(ds.abs_path, branch):
             continue
-        ahead = branch_beyond_head(repo, branch)
+        ahead = commits_ahead(ds.abs_path, branch)
         if ahead == 0:
             continue
         detail = (
@@ -285,7 +223,7 @@ def unmerged_branches(
             else "may hold commits this checkout lacks (git could not say)"
         )
         blocked.append((
-            dataset_path,
+            ds.rel_path,
             f"branch '{branch}' {detail}; fetch them first, resume them "
             f"under a new name with --follow-parent {branch}, "
             f"or use --force to reset it anyway",
@@ -347,56 +285,28 @@ def _delete_worktree_at(
 
 
 def _preflight_check(
-    superds_path: Path,
-    worktree_root: Path,
-    branch: str,
-    subdatasets: list[SubDataset],
-    replaced_root: Path | None = None,
+    worktree_root: Path, branch: str, datasets: list[SubDataset], replacing: bool,
 ) -> list[tuple[str, str]]:
     """
     Check all datasets before creating any worktrees.
 
-    ``replaced_root`` names a worktree root that is being replaced, so that
-    its own path and its own branch checkouts are not reported as conflicts.
+    ``replacing`` says the worktree at ``worktree_root`` is being replaced, so
+    that its own path and its own branch checkouts are not reported as
+    conflicts.
 
     Returns a list of (dataset_path, error_message) pairs. Empty means all clear.
     """
     errors: list[tuple[str, str]] = []
-    replacing = replaced_root is not None and replaced_root == worktree_root
-
-    def conflicts_elsewhere(repo: Path, relative: str) -> Path | None:
-        """A checkout of ``branch`` that is not the worktree being replaced."""
-        at = git_branch_checked_out_at(repo, branch)
+    for ds in datasets:
+        if ds.rel_path == "." and worktree_root.exists() and not replacing:
+            errors.append((".", f"worktree root already exists: {worktree_root}"))
+            continue
+        at = git_branch_checked_out_at(ds.abs_path, branch)
         if at is None:
-            return None
-        if replacing:
-            mine = worktree_root if relative == "." else worktree_root / relative
-            if at.resolve() == mine.resolve():
-                return None
-        return at
-
-    # Check superds
-    if worktree_root.exists() and not replacing:
-        errors.append((".", f"worktree root already exists: {worktree_root}"))
-    else:
-        conflict = conflicts_elsewhere(superds_path, ".")
-        if conflict is not None:
-            errors.append(
-                (".", f"branch '{branch}' is already checked out at {conflict}")
-            )
-
-    # Check subdatasets
-    for subds in subdatasets:
-        if not subds.installed or not is_git_repo(subds.abs_path):
-            continue  # will be skipped, no conflict possible
-
-        conflict = conflicts_elsewhere(subds.abs_path, subds.rel_path)
-        if conflict is not None:
-            errors.append((
-                subds.rel_path,
-                f"branch '{branch}' is already checked out at {conflict}",
-            ))
-
+            continue
+        if replacing and at.resolve() == (worktree_root / ds.rel_path).resolve():
+            continue
+        errors.append((ds.rel_path, f"branch '{branch}' is already checked out at {at}"))
     return errors
 
 
@@ -464,282 +374,128 @@ def create_nested_worktrees(
     superds_path = validate_superds(superds_path)
     worktree_root = worktree_path.resolve()
 
-    # (dataset_path, source working tree, worktree) for every one created
-    created_worktrees: list[tuple[str, Path, Path]] = []
+    def report(dataset_path: str, result: WorktreeResult, message: str = "") -> WorktreeReport:
+        return WorktreeReport(
+            dataset_path=dataset_path,
+            source=superds_path / dataset_path,
+            destination=worktree_root / dataset_path,
+            result=result,
+            branch=branch,
+            message=message,
+        )
 
     # ── Discover subdatasets ─────────────────────────────────────────────
     # Without --follow-parent the hierarchy is the one in the checkout. With
     # it, each subdataset's state -- and with a commit, the very set of them --
     # comes from what the parent dataset records. See recorded_hierarchy().
     start_points: dict[str, str] = {}
-    unavailable: list[tuple[str, str]] = []
+    # Why a subdataset is skipped, where "not installed" is not the whole story
+    unavailable: dict[str, str] = {}
     if follow_parent:
-        superds_commit = at_commit or "HEAD"
-        recorded = recorded_hierarchy(superds_path, superds_commit)
+        recorded = recorded_hierarchy(superds_path, at_commit or "HEAD")
         subdatasets = [
-            SubDataset(
-                rel_path=r.rel_path,
-                abs_path=r.abs_path,
-                installed=r.available,
-                depth=r.depth,
-            )
+            SubDataset(rel_path=r.rel_path, abs_path=r.abs_path, installed=r.available)
             for r in recorded
         ]
         for r in recorded:
             if r.available:
                 start_points[r.rel_path] = r.commit
             else:
-                unavailable.append((
-                    r.rel_path,
-                    f"recorded at {r.commit[:8]} by '{r.parent}' but not "
-                    f"installed here",
-                ))
+                unavailable[r.rel_path] = (
+                    f"recorded at {r.commit[:8]} by '{r.parent}' but not installed here"
+                )
         if at_commit is not None:
             start_points["."] = at_commit
     else:
         subdatasets = discover_subdatasets(superds_path)
 
-    # ── Find an existing worktree to replace ─────────────────────────────
-    # Only looked up here. It is deleted after every check below has passed,
-    # so that a refusal leaves it in place; the checks are told about it
-    # through ``replaced_root`` instead.
-    replaced_root: Path | None = None
-    existing = existing_worktrees(superds_path, worktree_root, subdatasets)
-    if existing:
-        replaced_root = worktree_root
-        if not discard_unmerged:
-            blocked = unmerged_worktrees(existing)
-            if blocked:
-                for dataset_path, message in blocked:
-                    yield WorktreeReport(
-                        dataset_path=dataset_path,
-                        source=superds_path,
-                        destination=worktree_root / dataset_path,
-                        result=WorktreeResult.FAILED,
-                        branch=branch,
-                        message=message,
-                    )
-                return
+    # The superdataset first, then every subdataset; the ones a worktree can
+    # be made of are what every check below looks at.
+    datasets = [SubDataset(rel_path=".", abs_path=superds_path), *subdatasets]
+    usable = [ds for ds in datasets if ds.installed and is_git_repo(ds.abs_path)]
 
-    # ── --follow-parent pre-flight ───────────────────────────────────────
-    # Refuse before creating anything if the commit cannot be resolved, or if a
-    # recorded commit is not an object the subdataset actually has -- that is
-    # the realistic failure (it was never fetched there), and half a hierarchy
-    # is worse than none.
-    if follow_parent:
-        if at_commit is not None and not commit_present(superds_path, at_commit):
-            yield WorktreeReport(
-                dataset_path=".",
-                source=superds_path,
-                destination=worktree_root,
-                result=WorktreeResult.FAILED,
-                branch=branch,
-                message=f"cannot resolve commit '{at_commit}' in this dataset",
-            )
-            return
-        missing = [
-            (rel, commit) for rel, commit in start_points.items()
+    # ── Checks: all-or-nothing, before anything is touched ──────────────
+    # An existing worktree is only looked up here, and deleted once every
+    # check has passed, so that a refusal leaves it in place.
+    existing = existing_worktrees(worktree_root, usable)
+    refusals = [] if discard_unmerged else unmerged_worktrees(existing)
+
+    # --follow-parent: the commit must resolve, and each recorded commit must
+    # be an object the subdataset actually has -- the realistic failure is
+    # that it was never fetched there, and half a hierarchy is worse than none.
+    if (not refusals and follow_parent and at_commit is not None
+            and not commit_present(superds_path, at_commit)):
+        refusals = [(".", f"cannot resolve commit '{at_commit}' in this dataset")]
+    if not refusals:
+        refusals = [
+            (rel, f"recorded commit {commit[:8]} is not present in this subdataset; "
+                  f"fetch it first")
+            for rel, commit in start_points.items()
             if rel != "." and not commit_present(superds_path / rel, commit)
         ]
-        if missing:
-            for rel, commit in missing:
-                yield WorktreeReport(
-                    dataset_path=rel,
-                    source=superds_path / rel,
-                    destination=worktree_root / rel,
-                    result=WorktreeResult.FAILED,
-                    branch=branch,
-                    message=(f"recorded commit {commit[:8]} is not present in "
-                             f"this subdataset; fetch it first"),
-                )
-            return
-        for rel, why in unavailable:
-            yield WorktreeReport(
-                dataset_path=rel,
-                source=superds_path / rel,
-                destination=worktree_root / rel,
-                result=WorktreeResult.SKIPPED_NOT_INSTALLED,
-                branch=branch,
-                message=why,
-            )
 
-    # ── Existing branches ────────────────────────────────────────────────
     # Every existing branch is moved: to this checkout's HEAD, or under
     # --follow-parent to the recorded commit. One holding commits the
     # checkout lacks is refused first.
-    presence = branch_presence(superds_path, branch, subdatasets)
-    to_reset = {d for d, _repo, has in presence if has}
+    if not refusals and not discard_unmerged:
+        refusals = unmerged_branches(usable, branch)
 
-    if to_reset and not discard_unmerged:
-        blocked = unmerged_branches(presence, to_reset, branch)
-        if blocked:
-            for dataset_path, message in blocked:
-                yield WorktreeReport(
-                    dataset_path=dataset_path,
-                    source=superds_path if dataset_path == "." else superds_path / dataset_path,
-                    destination=worktree_root if dataset_path == "." else worktree_root / dataset_path,
-                    result=WorktreeResult.FAILED,
-                    branch=branch,
-                    message=message,
-                )
-            return
-
-    # ── Pre-flight check ─────────────────────────────────────────────────
     # Also under --dry-run, which would otherwise promise what the real run
     # refuses.
-    errors = _preflight_check(
-        superds_path, worktree_root, branch, subdatasets,
-        replaced_root,
-    )
-    if errors:
-        for dataset_path, msg in errors:
-            source = superds_path if dataset_path == "." else superds_path / dataset_path
-            dest = worktree_root if dataset_path == "." else worktree_root / dataset_path
-            yield WorktreeReport(
-                dataset_path=dataset_path,
-                source=source,
-                destination=dest,
-                result=WorktreeResult.FAILED,
-                branch=branch,
-                message=msg,
-            )
+    if not refusals:
+        refusals = _preflight_check(worktree_root, branch, usable, bool(existing))
+
+    if refusals:
+        for dataset_path, message in refusals:
+            yield report(dataset_path, WorktreeResult.FAILED, message)
         return
 
     # ── Replace the existing worktree ────────────────────────────────────
     # The first change made: everything that can refuse has run by now.
-    if existing:
-        if dry_run:
-            for dataset_path, _repo, destination in reversed(existing):
-                yield WorktreeReport(
-                    dataset_path=dataset_path,
-                    source=superds_path,
-                    destination=destination,
-                    result=WorktreeResult.SKIPPED_DRY_RUN,
-                    branch=branch,
-                    message=f"would replace the worktree at {destination}",
-                )
-        else:
-            deleted_ok = yield from _delete_worktree_at(superds_path, worktree_root)
-            if not deleted_ok:
-                return
-
-    # ── Create super dataset worktree ────────────────────────────────────
-    if dry_run:
-        yield WorktreeReport(
-            dataset_path=".",
-            source=superds_path,
-            destination=worktree_root,
-            result=WorktreeResult.SKIPPED_DRY_RUN,
-            branch=branch,
-            message="would create",
-        )
-    else:
-        yield WorktreeReport(
-            dataset_path=".",
-            source=superds_path,
-            destination=worktree_root,
-            result=WorktreeResult.STARTING,
-            branch=branch,
-        )
-
-        worktree_root.parent.mkdir(parents=True, exist_ok=True)
-
-        wt_result, wt_msg = _git_worktree_add(
-            repo_path=superds_path,
-            dest_path=worktree_root,
-            branch=branch,
-            force=discard_unmerged,
-            start_point=start_points.get("."),
-        )
-        yield WorktreeReport(
-            dataset_path=".",
-            source=superds_path,
-            destination=worktree_root,
-            result=wt_result,
-            branch=branch,
-            message=wt_msg,
-        )
-
-        if wt_result == WorktreeResult.FAILED:
+    if existing and dry_run:
+        for dataset_path, _repo, destination in reversed(existing):
+            yield report(dataset_path, WorktreeResult.SKIPPED_DRY_RUN,
+                         f"would replace the worktree at {destination}")
+    elif existing:
+        deleted_ok = yield from _delete_worktree_at(superds_path, worktree_root)
+        if not deleted_ok:
             return
 
-        created_worktrees.append((".", superds_path, worktree_root))
-        yield from _repair_annex_layout(".", superds_path, worktree_root, branch)
-
-    # ── Create subdataset worktrees ──────────────────────────────────────
-    for subds in subdatasets:
-        dest_subds = worktree_root / subds.rel_path
-
-        if not subds.installed:
-            yield WorktreeReport(
-                dataset_path=subds.rel_path,
-                source=subds.abs_path,
-                destination=dest_subds,
-                result=WorktreeResult.SKIPPED_NOT_INSTALLED,
-                branch=branch,
-                message="not installed",
-            )
+    # ── Create the worktrees ─────────────────────────────────────────────
+    # (dataset_path, source working tree, worktree) for every one created
+    created: list[tuple[str, Path, Path]] = []
+    for ds in datasets:
+        dest = worktree_root / ds.rel_path
+        if not ds.installed:
+            yield report(ds.rel_path, WorktreeResult.SKIPPED_NOT_INSTALLED,
+                         unavailable.get(ds.rel_path, "not installed"))
             continue
-
-        if not is_git_repo(subds.abs_path):
-            yield WorktreeReport(
-                dataset_path=subds.rel_path,
-                source=subds.abs_path,
-                destination=dest_subds,
-                result=WorktreeResult.SKIPPED_NOT_GIT_REPO,
-                branch=branch,
-                message="not a git repo",
-            )
+        if ds not in usable:
+            yield report(ds.rel_path, WorktreeResult.SKIPPED_NOT_GIT_REPO, "not a git repo")
             continue
-
         if dry_run:
-            yield WorktreeReport(
-                dataset_path=subds.rel_path,
-                source=subds.abs_path,
-                destination=dest_subds,
-                result=WorktreeResult.SKIPPED_DRY_RUN,
-                branch=branch,
-                message="would create",
-            )
+            yield report(ds.rel_path, WorktreeResult.SKIPPED_DRY_RUN, "would create")
             continue
 
-        yield WorktreeReport(
-            dataset_path=subds.rel_path,
-            source=subds.abs_path,
-            destination=dest_subds,
-            result=WorktreeResult.STARTING,
-            branch=branch,
-        )
-
-        _prepare_destination(dest_subds)
-
-        wt_result, wt_msg = _git_worktree_add(
-            repo_path=subds.abs_path,
-            dest_path=dest_subds,
+        yield report(ds.rel_path, WorktreeResult.STARTING)
+        _prepare_destination(dest)
+        result, message = _git_worktree_add(
+            repo_path=ds.abs_path,
+            dest_path=dest,
             branch=branch,
             force=discard_unmerged,
-            start_point=start_points.get(subds.rel_path),
+            start_point=start_points.get(ds.rel_path),
         )
-
-        yield WorktreeReport(
-            dataset_path=subds.rel_path,
-            source=subds.abs_path,
-            destination=dest_subds,
-            result=wt_result,
-            branch=branch,
-            message=wt_msg,
-        )
-
-        if wt_result == WorktreeResult.FAILED:
-            # The pre-flight passed, so git failed for a reason it could not
+        yield report(ds.rel_path, result, message)
+        if result == WorktreeResult.FAILED:
+            # The checks passed, so git failed for a reason they could not
             # foresee. Undo this run rather than leave half a hierarchy.
-            yield from _delete_worktree_at(superds_path, worktree_root)
+            if created:
+                yield from _delete_worktree_at(superds_path, worktree_root)
             return
 
-        created_worktrees.append((subds.rel_path, subds.abs_path, dest_subds))
-        yield from _repair_annex_layout(
-            subds.rel_path, subds.abs_path, dest_subds, branch,
-        )
+        created.append((ds.rel_path, ds.abs_path, dest))
+        yield from _repair_annex_layout(ds.rel_path, ds.abs_path, dest, branch)
 
     # ── Configure container bind mounts ──────────────────────────────────
     # Only the superdataset. A container registered in a *subdataset* is not
@@ -750,22 +506,19 @@ def create_nested_worktrees(
     # recorded, so the new worktree would start out with a dirty gitlink.
     # Consequence: invoking a subdataset-registered container from the
     # superdataset needs its bind paths set up by hand. See issue #27.
-    if configure_containers and not dry_run:
-        for dataset_path, _source, dest in created_worktrees:
-            if dataset_path != ".":
-                continue
-            yield from configure_dataset(
-                dataset_path=dataset_path,
-                worktree_path=dest,
-                main_superds=superds_path,
-                branch=branch,
-            )
+    if configure_containers and created:
+        yield from configure_dataset(
+            dataset_path=".",
+            worktree_path=worktree_root,
+            main_superds=superds_path,
+            branch=branch,
+        )
 
     # ── Copy mtimes from the source working trees ────────────────────────
     # Last, so that anything the steps above wrote (the container step
     # commits .datalad/config) is already in place.
-    if preserve_mtimes and not dry_run:
-        for dataset_path, source, dest in created_worktrees:
+    if preserve_mtimes:
+        for dataset_path, source, dest in created:
             yield from sync_dataset(
                 dataset_path=dataset_path,
                 source=source,

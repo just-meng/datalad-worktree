@@ -52,7 +52,6 @@ See https://github.com/just-meng/datalad-worktree/issues/21
 from __future__ import annotations
 
 import logging
-import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,16 +59,16 @@ from pathlib import Path
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    commits_ahead,
+    git,
+    git_branch_checked_out_at,
     git_current_branch,
+    git_worktree_prune,
+    is_git_repo_root,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets, is_git_repo_root
-from datalad_worktree.mtimes import (
-    dirty_paths,
-    main_working_tree,
-    resolve_worktree_target,
-    sync_dataset,
-)
+from datalad_worktree.discovery import discover_subdatasets
+from datalad_worktree.mtimes import dirty_paths, sync_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -78,41 +77,73 @@ logger = logging.getLogger(__name__)
 MERGE_COMMIT_PREFIX = "[DATALAD WORKTREE]"
 
 
+def main_working_tree(worktree_path: Path) -> Path | None:
+    """
+    The working tree a *superdataset* worktree was created from.
+
+    Only sound for the superdataset. For a subdataset whose ``.git`` is a
+    gitlink into ``<super>/.git/modules/<name>``, git reports that git
+    directory as the repository's main worktree -- it is not a working tree
+    at all, and its parent is not the subdataset. Subdatasets are therefore
+    mapped by relative path against the resolved superdataset instead.
+    """
+    result = git(worktree_path, "rev-parse", "--git-common-dir")
+    if result.returncode != 0:
+        return None
+
+    common = Path(result.stdout.strip())
+    if not common.is_absolute():
+        common = (worktree_path / common).resolve()
+    if common.name != ".git":
+        return None
+
+    candidate = common.parent
+    return candidate if is_git_repo_root(candidate) else None
+
+
 def resolve_fetch_source(target: str | None, dataset: Path) -> Path:
     """
     Resolve what to fetch from.
 
-    A path or a branch name is resolved the way ``delete`` resolves its
-    target. Omitting it means "the working tree this one was created from",
-    which is only answerable from inside a linked worktree -- the common
-    case of standing in a worktree and wanting its mtimes refreshed.
+    Read the way ``delete`` reads its target: an existing path is taken as
+    one, anything else is looked up as a branch. The branch lookup runs
+    against ``dataset`` and works from inside another worktree too, since
+    ``git worktree list`` reports every worktree of the repository.
+
+    Omitting it means "the working tree this one was created from", which is
+    only answerable from inside a linked worktree -- the common case of
+    standing in a worktree and wanting its mtimes refreshed.
 
     Raises
     ------
     ValueError
-        If no target is given and this is not a linked worktree.
+        If no worktree can be found for ``target``, or no target is given and
+        this is not a linked worktree.
     """
-    if target is not None:
-        return resolve_worktree_target(target=target, dataset=dataset)
+    if target is None:
+        source = main_working_tree(dataset)
+        # For a main checkout that resolves to the checkout itself, which is no
+        # use as a source -- only a linked worktree knows where it came from.
+        if source is None or source == Path(dataset).resolve():
+            raise ValueError(
+                f"{dataset} is not a linked worktree, so there is no default "
+                f"source; name a worktree path or branch to fetch from"
+            )
+        return source
 
-    source = main_working_tree(dataset)
-    # For a main checkout that resolves to the checkout itself, which is no
-    # use as a source -- only a linked worktree knows where it came from.
-    if source is None or source == Path(dataset).resolve():
+    if Path(target).exists():
+        return Path(target).resolve()
+
+    dataset_root = validate_superds(dataset)
+    # A directory removed with `rm -rf` lingers in git's administrative
+    # data; drop it before trusting the lookup.
+    git_worktree_prune(dataset_root)
+    worktree_root = git_branch_checked_out_at(dataset_root, target)
+    if worktree_root is None:
         raise ValueError(
-            f"{dataset} is not a linked worktree, so there is no default "
-            f"source; name a worktree path or branch to fetch from"
+            f"no worktree on branch '{target}' in {dataset_root}, and no such path"
         )
-    return source
-
-
-def _git(repo_path: Path, *args: str) -> subprocess.CompletedProcess:
-    """Run a git command in ``repo_path``."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), *args],
-        capture_output=True,
-        text=True,
-    )
+    return worktree_root.resolve()
 
 
 @dataclass
@@ -135,11 +166,8 @@ def dataset_pairs(main_root: Path, worktree_root: Path) -> list[DatasetPair]:
     for subds in discover_subdatasets(worktree_root):
         main = main_root / subds.rel_path
         worktree = worktree_root / subds.rel_path
-        if not subds.installed or not is_git_repo_root(worktree):
-            continue
-        if not is_git_repo_root(main):
-            continue
-        pairs.append(DatasetPair(subds.rel_path, main, worktree))
+        if subds.installed and is_git_repo_root(worktree) and is_git_repo_root(main):
+            pairs.append(DatasetPair(subds.rel_path, main, worktree))
     return pairs
 
 
@@ -152,8 +180,8 @@ def incoming_paths(main: Path, branch: str) -> set[str]:
     changed. For a fast-forward the merge base is ``HEAD`` and the two are
     the same thing.
     """
-    base = _git(main, "merge-base", "HEAD", branch).stdout.strip() or "HEAD"
-    result = _git(main, "diff", "--name-only", "-z", f"{base}..{branch}")
+    base = git(main, "merge-base", "HEAD", branch).stdout.strip() or "HEAD"
+    result = git(main, "diff", "--name-only", "-z", f"{base}..{branch}")
     if result.returncode != 0:
         return set()
     return {path for path in result.stdout.split("\0") if path}
@@ -183,8 +211,8 @@ def fast_forward_state(main: Path, worktree: Path) -> tuple[str, str]:
     if not branch:
         return "no-branch", ""
 
-    tip = _git(worktree, "rev-parse", "HEAD")
-    head = _git(main, "rev-parse", "HEAD")
+    tip = git(worktree, "rev-parse", "HEAD")
+    head = git(main, "rev-parse", "HEAD")
     if tip.returncode != 0 or head.returncode != 0:
         return "no-branch", branch
     tip_oid, head_oid = tip.stdout.strip(), head.stdout.strip()
@@ -194,13 +222,13 @@ def fast_forward_state(main: Path, worktree: Path) -> tuple[str, str]:
 
     # Fast-forwardable exactly when the main tip is an ancestor of the
     # worktree tip: the worktree is strictly ahead.
-    if _git(main, "merge-base", "--is-ancestor", head_oid, tip_oid).returncode == 0:
+    if git(main, "merge-base", "--is-ancestor", head_oid, tip_oid).returncode == 0:
         return "ready", branch
 
     # The mirror case: the worktree is strictly behind, so it has nothing
     # this checkout lacks. Common with a `code/` subdataset that is consumed
     # in the worktree while development continues in the main checkout.
-    if _git(main, "merge-base", "--is-ancestor", tip_oid, head_oid).returncode == 0:
+    if git(main, "merge-base", "--is-ancestor", tip_oid, head_oid).returncode == 0:
         return "behind", branch
 
     return "diverged", branch
@@ -221,7 +249,7 @@ def merge_prediction(main: Path, branch: str) -> tuple[str, set[str]]:
     Returns ``("clean", set())``, ``("conflict", paths)``, or
     ``("unsupported", set())`` when git is too old to be asked (before 2.38).
     """
-    result = _git(main, "merge-tree", "--write-tree", "--name-only", "HEAD", branch)
+    result = git(main, "merge-tree", "--write-tree", "--name-only", "HEAD", branch)
     if result.returncode == 0:
         return "clean", set()
     if result.returncode != 1:
@@ -235,12 +263,6 @@ def merge_prediction(main: Path, branch: str) -> tuple[str, set[str]]:
             break
         conflicted.add(line.strip())
     return "conflict", conflicted
-
-
-def commits_ahead(main: Path, branch: str) -> int:
-    """How many commits ``branch`` carries that ``main``'s HEAD does not."""
-    result = _git(main, "rev-list", "--count", f"HEAD..{branch}")
-    return int(result.stdout.strip()) if result.returncode == 0 else 0
 
 
 def collisions(main: Path, branch: str) -> set[str]:
@@ -276,11 +298,11 @@ def unstaged_deletions(main: Path) -> set[str]:
     A path that is also staged differently (``MD``) is left out, since its
     index entry holds content that ``HEAD`` doesn't have.
     """
-    deleted = _git(
+    deleted = git(
         main, "diff", "--name-only", "-z", "--diff-filter=D",
         "--ignore-submodules=all",
     )
-    staged = _git(
+    staged = git(
         main, "diff", "--cached", "--name-only", "-z", "--ignore-submodules=all",
     )
     if deleted.returncode != 0 or staged.returncode != 0:
@@ -421,7 +443,7 @@ def fetch_nested_worktrees(
             yield report(pair, WorktreeResult.SKIPPED_UP_TO_DATE, branch, message)
             continue
 
-        ahead = commits_ahead(pair.main, branch)
+        ahead = commits_ahead(pair.main, branch) or 0
         how = "fast-forward" if state == "ready" else "merge"
         if dry_run:
             yield report(pair, WorktreeResult.SKIPPED_DRY_RUN, branch,
@@ -429,11 +451,11 @@ def fetch_nested_worktrees(
             continue
 
         if state == "ready":
-            merged = _git(pair.main, "merge", "--ff-only", branch)
+            merged = git(pair.main, "merge", "--ff-only", branch)
         else:
             # Divergence that merge-tree called clean. Pre-flight already
             # refused anything it predicted would conflict.
-            merged = _git(
+            merged = git(
                 pair.main, "merge", "--no-edit",
                 "-m", f"{MERGE_COMMIT_PREFIX} Merge worktree branch '{branch}'",
                 branch,
@@ -443,7 +465,7 @@ def fetch_nested_worktrees(
             # Pre-flight cleared this, so the state changed underneath us.
             # Undo any half-applied merge and stop rather than leave the
             # hierarchy part-shipped.
-            _git(pair.main, "merge", "--abort")
+            git(pair.main, "merge", "--abort")
             detail = (merged.stderr or merged.stdout).strip().replace("\n", " ")
             yield report(pair, WorktreeResult.FAILED, branch,
                          f"{how} failed: {detail[:160]}")

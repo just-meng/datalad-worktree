@@ -12,11 +12,16 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 ### Changed
 
 - A directory's mtime is copied only if no tracked file inside it differs between the two sides.
+- Python API: `mtimes.resolve_worktree_target()` is gone, and `main_working_tree()` moves to `fetch`; `fetch.resolve_fetch_source()` resolves a worktree path or branch.
 
 ### Fixed
 
 - `fetch` no longer refuses to overwrite an unstaged deletion, which `git merge` itself overwrites. Snakemake deletes stale outputs before rerunning a job, so every rerun shipped from a worktree was refused with "fetching would overwrite uncommitted changes".
 - `add` repairs annexed files that would otherwise be broken links in the new worktree, when the dataset has lost git-annex's hooks and attributes, and says to run `git annex init` there.
+- `add --follow-parent` reports a recorded but uninstalled subdataset as skipped once, not twice, so the summary counts it once.
+- `datalad worktree-list` no longer crashes with "'str' object has no attribute 'resolve'" when there are worktrees to list.
+- `datalad worktree-add` no longer fails when it replaces an existing worktree. It reported deleting the old one as errors and exited 1.
+- `datalad worktree-add -n` and `datalad worktree-delete -n` count each worktree once in their summary, like the CLI. They counted replacing a worktree, or deleting its branch, as one more, and `worktree-delete -n` said "deleted". `datalad worktree-fetch` now ends with the CLI's "N fetched, M failed from <worktree>" line.
 
 ## 0.4.0 (2026-10-05)
 

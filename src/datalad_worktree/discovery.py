@@ -6,16 +6,17 @@ from __future__ import annotations
 
 import configparser
 import logging
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+
+from datalad_worktree.core import git, is_git_repo, is_git_repo_root
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
 class SubDataset:
-    """Represents a discovered subdataset."""
+    """A subdataset as the working tree has it."""
 
     # Path relative to the superdataset root
     rel_path: str
@@ -23,139 +24,52 @@ class SubDataset:
     abs_path: Path
     # Whether the subdataset is actually installed (has .git)
     installed: bool = True
-    # Nested depth (0 = direct child of superds)
-    depth: int = 0
-
-    @property
-    def git_dir(self) -> Path | None:
-        """Return the .git dir/file path if installed."""
-        if not self.installed:
-            return None
-        git_path = self.abs_path / ".git"
-        if git_path.exists():
-            return git_path
-        return None
-
-    def __repr__(self) -> str:
-        status = "installed" if self.installed else "not installed"
-        return f"SubDataset({self.rel_path!r}, {status}, depth={self.depth})"
 
 
-def is_git_repo(path: Path) -> bool:
-    """Check if a path is a valid git repository."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--git-dir"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return result.returncode == 0
-    except (subprocess.TimeoutExpired, FileNotFoundError):
-        return False
-
-
-def is_git_repo_root(path: Path) -> bool:
-    """
-    Check whether a path is the *root* of a working tree.
-
-    ``is_git_repo`` only asks whether git can find a repository from here,
-    and git walks up -- so it answers True for an empty submodule mount
-    point, reporting the enclosing superdataset. Anything that resolves one
-    dataset against another needs this stricter question.
-    """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (subprocess.TimeoutExpired, FileNotFoundError, NotADirectoryError):
-        return False
-
-    if result.returncode != 0:
-        return False
-    return Path(result.stdout.strip()).resolve() == path.resolve()
-
-
-def discover_subdatasets(superds_path: Path) -> list[SubDataset]:
-    """
-    Discover all subdatasets under a superdataset by recursively
-    parsing .gitmodules files.
-
-    Parameters
-    ----------
-    superds_path : Path
-        Absolute path to the superdataset root.
-
-    Returns
-    -------
-    list[SubDataset]
-        Sorted list of discovered subdatasets (parents before children).
-    """
-    gitmodules_path = superds_path / ".gitmodules"
-    if not gitmodules_path.exists():
-        return []
-
-    return _discover_via_gitmodules(superds_path)
-
-
-def _discover_via_gitmodules(
-    superds_path: Path,
-    _prefix: str = "",
-    _depth: int = 0,
-) -> list[SubDataset]:
-    """
-    Discover subdatasets by recursively parsing .gitmodules files.
-    """
-    subdatasets = []
-    gitmodules_path = superds_path / ".gitmodules"
-
-    if not gitmodules_path.is_file():
-        return subdatasets
-
+def _submodule_paths(text: str, source: object) -> list[str]:
+    """The submodule paths a ``.gitmodules`` file registers, given its text."""
     config = configparser.ConfigParser()
     try:
-        config.read(str(gitmodules_path))
-    except configparser.Error as e:
-        logger.warning("Failed to parse %s: %s", gitmodules_path, e)
-        return subdatasets
+        config.read_string(text)
+    except configparser.Error as exc:
+        logger.warning("could not parse .gitmodules in %s: %s", source, exc)
+        return []
+    return [
+        config.get(section, "path") for section in config.sections()
+        if section.startswith('submodule "') and config.has_option(section, "path")
+    ]
 
-    for section in config.sections():
-        if not section.startswith('submodule "'):
-            continue
 
-        sub_rel = config.get(section, "path", fallback=None)
-        if sub_rel is None:
-            continue
+def discover_subdatasets(superds_path: Path, _prefix: str = "") -> list[SubDataset]:
+    """
+    Every subdataset under ``superds_path``, parents before children.
 
-        full_path = superds_path / sub_rel
-        if _prefix:
-            overall_rel = f"{_prefix}/{sub_rel}"
-        else:
-            overall_rel = sub_rel
+    Read from the ``.gitmodules`` files in the working tree, descending
+    into each installed subdataset.
+    """
+    gitmodules = superds_path / ".gitmodules"
+    if not gitmodules.is_file():
+        return []
 
-        installed = full_path.exists() and (full_path / ".git").exists()
-
-        subdatasets.append(
-            SubDataset(
-                rel_path=overall_rel,
-                abs_path=full_path,
-                installed=installed,
-                depth=_depth,
-            )
+    found: list[SubDataset] = []
+    for path in _submodule_paths(gitmodules.read_text(), gitmodules):
+        sub = SubDataset(
+            rel_path=f"{_prefix}/{path}" if _prefix else path,
+            abs_path=superds_path / path,
+            installed=(superds_path / path / ".git").exists(),
         )
+        found.append(sub)
+        if sub.installed:
+            found += discover_subdatasets(sub.abs_path, _prefix=sub.rel_path)
+    return found
 
-        if installed:
-            children = _discover_via_gitmodules(
-                full_path,
-                _prefix=overall_rel,
-                _depth=_depth + 1,
-            )
-            subdatasets.extend(children)
 
-    return subdatasets
+def dataset_repos(superds_path: Path) -> list[tuple[str, Path]]:
+    """``(dataset_path, repo)`` for the superdataset and each installed subdataset."""
+    return [(".", superds_path)] + [
+        (s.rel_path, s.abs_path) for s in discover_subdatasets(superds_path)
+        if s.installed and is_git_repo(s.abs_path)
+    ]
 
 
 # ── Discovery from a commit, rather than from the working tree ────────────────
@@ -173,45 +87,17 @@ class RecordedDataset:
     commit: str
     # rel_path of the dataset that registers it; "." is the superdataset
     parent: str
-    # Nested depth (0 = direct child of the superdataset)
-    depth: int
     # Whether a repository is actually present at abs_path, i.e. whether a
     # worktree can be made of it at all
     available: bool
 
-    def __repr__(self) -> str:
-        state = "available" if self.available else "not available"
-        return (
-            f"RecordedDataset({self.rel_path} @ {self.commit[:8]}, "
-            f"parent={self.parent}, {state})"
-        )
-
 
 def _gitmodules_at(repo_path: Path, commit: str) -> list[str]:
     """Submodule paths registered in ``.gitmodules`` at ``commit``."""
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "show", f"{commit}:.gitmodules"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "show", f"{commit}:.gitmodules")
     if result.returncode != 0:
         return []  # no .gitmodules at that commit
-
-    config = configparser.ConfigParser()
-    try:
-        config.read_string(result.stdout)
-    except configparser.Error as exc:
-        logger.warning("could not parse .gitmodules at %s: %s", commit, exc)
-        return []
-
-    paths = []
-    for section in config.sections():
-        if not section.startswith('submodule "'):
-            continue
-        path = config.get(section, "path", fallback=None)
-        if path is not None:
-            paths.append(path)
-    return paths
+    return _submodule_paths(result.stdout, f"{repo_path} at {commit}")
 
 
 def gitlink_at(repo_path: Path, commit: str, path: str) -> str | None:
@@ -222,11 +108,7 @@ def gitlink_at(repo_path: Path, commit: str, path: str) -> str | None:
     whose hash is a commit in the *other* repository. Returns None when the
     path is not registered at that commit.
     """
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "rev-parse", f"{commit}:{path}"],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "rev-parse", f"{commit}:{path}")
     if result.returncode != 0:
         return None
     return result.stdout.strip() or None
@@ -236,7 +118,6 @@ def recorded_hierarchy(
     superds_path: Path,
     commit: str,
     _rel_prefix: str = "",
-    _depth: int = 0,
 ) -> list[RecordedDataset]:
     """
     The subdatasets a superdataset commit records, and the commits it pins.
@@ -273,13 +154,12 @@ def recorded_hierarchy(
             abs_path=abs_path,
             commit=child_commit,
             parent=parent_rel,
-            depth=_depth,
             available=available,
         ))
 
         if available:
             found.extend(recorded_hierarchy(
-                abs_path, child_commit, _rel_prefix=rel_path, _depth=_depth + 1,
+                abs_path, child_commit, _rel_prefix=rel_path,
             ))
 
     return found
@@ -287,8 +167,4 @@ def recorded_hierarchy(
 
 def commit_present(repo_path: Path, commit: str) -> bool:
     """Whether ``commit`` is an object this repository actually has."""
-    return subprocess.run(
-        ["git", "-C", str(repo_path), "cat-file", "-e", f"{commit}^{{commit}}"],
-        capture_output=True,
-        text=True,
-    ).returncode == 0
+    return git(repo_path, "cat-file", "-e", f"{commit}^{{commit}}").returncode == 0

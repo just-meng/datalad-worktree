@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -14,9 +15,7 @@ from datalad.distribution.dataset import Dataset
 from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.cli import main as main_cli
 from datalad_worktree.core import WorktreeResult
-from datalad_worktree.fetch import (
-    fetch_nested_worktrees,
-)
+from datalad_worktree.fetch import fetch_nested_worktrees, resolve_fetch_source
 
 # Snakemake's declared output is the *directory*, and the job writes two
 # levels down inside it -- the layout in which git never moves the mtime
@@ -125,9 +124,6 @@ def _fetch(shipping_ds: dict, **kwargs) -> list:
     ))
 
 
-# ── Building blocks ──────────────────────────────────────────────────────────
-
-
 # ── The behaviour the command exists for ─────────────────────────────────────
 
 
@@ -230,15 +226,13 @@ class TestCleanDivergenceIsMerged:
     is touched.
     """
 
-    def _diverge(self, shipping_ds: dict) -> None:
+    def test_diverged_superdataset_is_merged_keeping_both_sides(self, shipping_ds: dict):
         _run_in_worktree(shipping_ds, identical=False)
-        (shipping_ds["main"] / "notes.md").write_text("carried on working\n")
-        Dataset(str(shipping_ds["main"])).save(
+        main = shipping_ds["main"]
+        (main / "notes.md").write_text("carried on working\n")
+        Dataset(str(main)).save(
             message="unrelated superdataset work", result_renderer="disabled",
         )
-
-    def test_diverged_superdataset_is_merged(self, shipping_ds: dict):
-        self._diverge(shipping_ds)
 
         reports = _fetch(shipping_ds)
 
@@ -247,26 +241,13 @@ class TestCleanDivergenceIsMerged:
                for r in reports if r.result == WorktreeResult.FETCHED}
         assert "fast-forward" in how["derived"]
         assert "merge" in how["."]
-
-    def test_the_merge_keeps_both_sides(self, shipping_ds: dict):
-        self._diverge(shipping_ds)
-
-        _fetch(shipping_ds)
-
-        assert (shipping_ds["main"] / OUTPUT_FILE).read_bytes() == \
-            b"\x89PNG" + b"v2" * 50
-        assert (shipping_ds["main"] / "notes.md").read_text() == "carried on working\n"
-        assert not _looks_stale(shipping_ds["main"])
-
-    def test_the_gitlink_agrees_with_the_subdataset_checkout(self, shipping_ds: dict):
-        """The thing a superdataset merge can silently get wrong."""
-        self._diverge(shipping_ds)
-
-        _fetch(shipping_ds)
-
-        gitlink = _git(shipping_ds["main"], "rev-parse", "HEAD:derived").stdout.strip()
-        assert gitlink == _head(shipping_ds["main"] / "derived")
-        assert _git(shipping_ds["main"], "status", "--porcelain").stdout == ""
+        assert (main / OUTPUT_FILE).read_bytes() == b"\x89PNG" + b"v2" * 50
+        assert (main / "notes.md").read_text() == "carried on working\n"
+        assert not _looks_stale(main)
+        # what a superdataset merge can silently get wrong
+        gitlink = _git(main, "rev-parse", "HEAD:derived").stdout.strip()
+        assert gitlink == _head(main / "derived")
+        assert _git(main, "status", "--porcelain").stdout == ""
 
 
 class TestPreflightRefuses:
@@ -442,3 +423,10 @@ class TestFetchCLI:
         assert _head(shipping_ds["main"]) == _head(shipping_ds["wt"])
         assert not _looks_stale(shipping_ds["main"])
 
+
+def test_a_removed_worktree_does_not_resolve(shipping_ds: dict):
+    """A directory removed with rm -rf lingers in git's records until pruned."""
+    shutil.rmtree(shipping_ds["wt"])
+
+    with pytest.raises(ValueError, match="no worktree on branch 'runs'"):
+        resolve_fetch_source("runs", shipping_ds["main"])

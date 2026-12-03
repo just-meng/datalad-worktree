@@ -2,7 +2,6 @@
 
 __version__ = "0.3.0"
 
-# DataLad extension registration
 command_suite = (
     "Manage nested git worktrees for DataLad dataset hierarchies",
     [

@@ -21,6 +21,52 @@ try:
     from datalad.support.param import Parameter
     from datalad.ui import ui
 
+    _ACTIONS = ("worktree-add", "worktree-delete", "worktree-fetch")
+    _COLOURS = {"red": ac.RED, "green": ac.GREEN, "yellow": ac.YELLOW,
+                "cyan": ac.CYAN, "pink": ac.MAGENTA}
+
+    def _report(res: dict):
+        """The ``WorktreeReport`` a result dict was made from."""
+        from datalad_worktree.core import WorktreeReport, WorktreeResult
+
+        return WorktreeReport(
+            dataset_path=res.get("dataset_path") or ".",
+            source=Path(res.get("source", "")),
+            destination=Path(res.get("path", "")),
+            result=WorktreeResult[res["result"]],
+            branch=res.get("branch", ""),
+            message=res.get("message") or "",
+        )
+
+    def _render(res: dict, **kwargs) -> None:
+        """Render one result the way the CLI does, via ``cli.describe``."""
+        from datalad_worktree.cli import describe
+
+        if res.get("action") not in _ACTIONS:
+            default_result_renderer(res)
+            return
+        verb, colour, text, note = describe(_report(res))
+        pad = " " * max(1, 7 - len(verb))
+        note = f" {ac.color_word(note, ac.WHITE)}" if note else ""
+        ui.message(f"{ac.color_word(verb, _COLOURS[colour])}{pad}{text}{note}")
+
+    def _status(result) -> str:
+        """The DataLad status of a ``WorktreeResult``, the same for every command."""
+        from datalad_worktree.core import SKIPPED_RESULTS, WorktreeResult
+
+        if result == WorktreeResult.FAILED:
+            return "error"
+        return "notneeded" if result in SKIPPED_RESULTS else "ok"
+
+    def _summary(command: str, results) -> str:
+        """``cli.summary`` over the reports these result dicts were made from."""
+        from datalad_worktree.cli import summary
+
+        mine = [r for r in results if r.get("action") == f"worktree-{command}"]
+        dry_run = any(r.get("dry_run") for r in mine)
+        where = next((r["worktree_root"] for r in mine if r.get("worktree_root")), None)
+        return summary(command, [_report(r) for r in mine], dry_run, where)
+
     # ── worktree-add ─────────────────────────────────────────────────────
 
     @build_doc
@@ -29,8 +75,8 @@ try:
 
         Creates a git worktree for the superdataset and every installed
         subdataset, mirroring the nested structure under a new root
-        directory. Each worktree checks out (or creates) the specified
-        branch.
+        directory. Each worktree is on the specified branch, created where
+        it is missing and reset to the dataset's HEAD where it exists.
 
         Runs a pre-flight check before creating anything. If any dataset
         would fail (e.g. branch already checked out elsewhere), no
@@ -45,88 +91,11 @@ try:
             datalad worktree-add --dry-run dev/experiment /tmp/wt
         """
 
-        @staticmethod
-        def custom_result_renderer(res, **kwargs):
-            if res["action"] != "worktree-add":
-                default_result_renderer(res)
-                return
-            status = res.get("status", "")
-            dest = res.get("path", "")
-            label = res.get("dataset_path", "") or "."
-            skip_reason = res.get("skip_reason", "")
-            dry_run = res.get("dry_run", False)
-
-            if res.get("container_config"):
-                ui.message("{} {} ({})".format(
-                    ac.color_word("config", ac.CYAN),
-                    label, res.get("message", ""),
-                ))
-            elif res.get("mtimes"):
-                ui.message("{} {} ({})".format(
-                    ac.color_word("mtimes", ac.CYAN),
-                    label, res.get("message", ""),
-                ))
-            elif res.get("annex_repaired"):
-                ui.message("{}  {} ({})".format(
-                    ac.color_word("annex", ac.YELLOW),
-                    label, res.get("message", ""),
-                ))
-            elif status == "ok":
-                ui.message("{} {} -> {}".format(
-                    ac.color_word("create", ac.GREEN),
-                    label, dest,
-                ))
-            elif status == "notneeded":
-                if dry_run:
-                    ui.message("{} {} {} -> {}".format(
-                        ac.color_word("create", ac.GREEN),
-                        ac.color_word("[DRY-RUN]", ac.WHITE),
-                        label, dest,
-                    ))
-                else:
-                    ui.message("{}   {} ({})".format(
-                        ac.color_word("skip", ac.YELLOW),
-                        label, skip_reason,
-                    ))
-            else:
-                ui.message("{} {}: {}".format(
-                    ac.color_word("error", ac.RED),
-                    label, res.get("message", ""),
-                ))
+        custom_result_renderer = staticmethod(_render)
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            worktree_root = None
-            created = 0
-            skipped = 0
-            dry_run_count = 0
-            is_dry_run = False
-            for res in results:
-                if res.get("action") != "worktree-add":
-                    continue
-                if worktree_root is None and res.get("worktree_root"):
-                    worktree_root = res["worktree_root"]
-                if res.get("dry_run"):
-                    is_dry_run = True
-                if (res.get("container") or res.get("mtimes")
-                        or res.get("annex_repaired")):
-                    continue  # not a worktree, don't count it as one
-                if res.get("status") == "ok":
-                    created += 1
-                if res.get("status") == "notneeded":
-                    if res.get("dry_run"):
-                        dry_run_count += 1
-                    else:
-                        skipped += 1
-
-            if worktree_root:
-                if is_dry_run:
-                    parts = [f"{dry_run_count} would be created"]
-                else:
-                    parts = [f"{created} created"]
-                if skipped:
-                    parts.append(f"{skipped} skipped")
-                ui.message(f"{', '.join(parts)} at {worktree_root}")
+            ui.message(_summary("add", results))
 
         _params_ = dict(
             branch=Parameter(
@@ -201,7 +170,7 @@ try:
             from datalad.distribution.dataset import require_dataset
 
             from datalad_worktree.add import create_nested_worktrees
-            from datalad_worktree.core import SKIPPED_RESULTS, WorktreeResult
+            from datalad_worktree.core import WorktreeResult
 
             ds = require_dataset(
                 dataset,
@@ -230,44 +199,17 @@ try:
                     ui.message(f"  ...  {report.dataset_path}")
                     continue
 
-                if report.result in (
-                    WorktreeResult.CREATED,
-                    WorktreeResult.CONFIGURED,
-                    WorktreeResult.MTIMES_SYNCED,
-                    WorktreeResult.ANNEX_REPAIRED,
-                ):
-                    status = "ok"
-                elif report.result in SKIPPED_RESULTS:
-                    status = "notneeded"
-                else:
-                    status = "error"
-
-                skip_reason = ""
-                if report.result == WorktreeResult.SKIPPED_NOT_INSTALLED:
-                    skip_reason = "not installed"
-                elif report.result == WorktreeResult.SKIPPED_NOT_GIT_REPO:
-                    skip_reason = "not a git repo"
-                elif report.result == WorktreeResult.SKIPPED_CONTAINER:
-                    skip_reason = report.message
-
                 yield get_status_dict(
                     action="worktree-add",
                     ds=ds,
                     path=str(report.destination),
-                    status=status,
+                    status=_status(report.result),
                     message=report.message,
                     source=str(report.source),
                     dataset_path=report.dataset_path,
                     branch=report.branch,
-                    skip_reason=skip_reason,
-                    dry_run=report.result == WorktreeResult.SKIPPED_DRY_RUN,
-                    container_config=report.result == WorktreeResult.CONFIGURED,
-                    mtimes=report.result == WorktreeResult.MTIMES_SYNCED,
-                    annex_repaired=report.result == WorktreeResult.ANNEX_REPAIRED,
-                    container=report.result in (
-                        WorktreeResult.CONFIGURED,
-                        WorktreeResult.SKIPPED_CONTAINER,
-                    ),
+                    result=report.result.name,
+                    dry_run=dry_run,
                     worktree_root=str(worktree_root),
                     type="dataset",
                 )
@@ -296,49 +238,19 @@ try:
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            from datalad_worktree.list_cmd import (
-                DETACHED_LABEL,
-                annotation,
-                branch_order,
-                column_width,
-                group_by_branch,
-            )
+            from datalad_worktree.list_cmd import DETACHED_LABEL, listing
 
             entries = (
-                (
-                    res.get("dataset_path", "."),
-                    res.get("path", ""),
-                    res.get("branch", "") or DETACHED_LABEL,
-                    res.get("is_main", False),
-                )
+                (res.get("dataset_path", "."), Path(res.get("path", "")),
+                 res.get("branch", "") or DETACHED_LABEL, res.get("is_main", False))
                 for res in results
                 if res.get("action") == "worktree-list"
             )
-            main_group, branch_groups, super_branch = group_by_branch(entries)
-
-            if not main_group and not branch_groups:
-                return
-
-            col_width = column_width(main_group, branch_groups)
-
-            if main_group:
-                header = super_branch or "(unknown)"
-                ui.message(ac.color_word(header, ac.GREEN))
-                for ds_path, wt_path, branch in main_group:
-                    note = annotation(branch, super_branch)
-                    suffix = ac.color_word(note, ac.WHITE) if note else ""
-                    ui.message("  {:<{}}{}{}".format(
-                        ds_path, col_width, wt_path, suffix,
-                    ))
-
-            for heading in branch_order(branch_groups):
-                ui.message(ac.color_word(heading, ac.GREEN))
-                for ds_path, wt_path, branch in branch_groups[heading]:
-                    note = annotation(branch, heading)
-                    suffix = ac.color_word(note, ac.WHITE) if note else ""
-                    ui.message("  {:<{}}{}{}".format(
-                        ds_path, col_width, wt_path, suffix,
-                    ))
+            for is_heading, text, note in listing(entries):
+                if is_heading:
+                    ui.message(ac.color_word(text, ac.GREEN))
+                else:
+                    ui.message(text + (ac.color_word(note, ac.WHITE) if note else ""))
 
         _params_ = dict(
             dataset=Parameter(
@@ -353,7 +265,7 @@ try:
         def __call__(dataset=None):
             from datalad.distribution.dataset import require_dataset
 
-            from datalad_worktree.list_cmd import list_nested_worktrees
+            from datalad_worktree.list_cmd import extra_worktrees, list_nested_worktrees
 
             ds = require_dataset(
                 dataset,
@@ -361,24 +273,19 @@ try:
                 purpose="list worktrees",
             )
 
-            for ds_wt in list_nested_worktrees(Path(ds.path)):
-                extra_worktrees = [w for w in ds_wt.worktrees if not w.bare]
-                if len(extra_worktrees) <= 1:
-                    continue
-
-                for wt in extra_worktrees:
-                    is_main = wt.path.resolve() == ds_wt.source.resolve()
-                    yield get_status_dict(
-                        action="worktree-list",
-                        ds=ds,
-                        path=str(wt.path),
-                        status="ok",
-                        dataset_path=ds_wt.dataset_path,
-                        branch=wt.branch or "",
-                        commit=wt.commit,
-                        is_main=is_main,
-                        type="dataset",
-                    )
+            results = list_nested_worktrees(Path(ds.path))
+            for dataset_path, wt, is_main in extra_worktrees(results):
+                yield get_status_dict(
+                    action="worktree-list",
+                    ds=ds,
+                    path=str(wt.path),
+                    status="ok",
+                    dataset_path=dataset_path,
+                    branch=wt.branch or "",
+                    commit=wt.commit,
+                    is_main=is_main,
+                    type="dataset",
+                )
 
     # ── worktree-delete ──────────────────────────────────────────────────
 
@@ -402,52 +309,11 @@ try:
             datalad worktree-delete --keep-branch feature/x
         """
 
-        @staticmethod
-        def custom_result_renderer(res, **kwargs):
-            if res["action"] != "worktree-delete":
-                default_result_renderer(res)
-                return
-            status = res.get("status", "")
-            label = res.get("dataset_path", ".")
-            dest = res.get("path", "")
-
-            if status == "ok":
-                if res.get("branch_deleted"):
-                    ui.message("{} {} branch '{}'".format(
-                        ac.color_word("delete", ac.GREEN),
-                        label, res.get("branch", ""),
-                    ))
-                else:
-                    ui.message("{} {} -> {}".format(
-                        ac.color_word("delete", ac.GREEN),
-                        label, dest,
-                    ))
-            elif status == "notneeded":
-                ui.message("{}   {} ({})".format(
-                    ac.color_word("skip", ac.YELLOW),
-                    label, res.get("message", ""),
-                ))
-            else:
-                ui.message("{} {}: {}".format(
-                    ac.color_word("error", ac.RED),
-                    label, res.get("message", ""),
-                ))
+        custom_result_renderer = staticmethod(_render)
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            deleted = 0
-            skipped = 0
-            for res in results:
-                if res.get("action") != "worktree-delete":
-                    continue
-                if res.get("status") == "ok" and not res.get("branch_deleted"):
-                    deleted += 1
-                elif res.get("status") == "notneeded":
-                    skipped += 1
-            parts = [f"{deleted} deleted"]
-            if skipped:
-                parts.append(f"{skipped} skipped")
-            ui.message(", ".join(parts))
+            ui.message(_summary("delete", results))
 
         _params_ = dict(
             target=Parameter(
@@ -493,7 +359,6 @@ try:
         ):
             from datalad.distribution.dataset import require_dataset
 
-            from datalad_worktree.core import WorktreeResult
             from datalad_worktree.delete import delete_nested_worktrees
 
             ds = require_dataset(
@@ -509,26 +374,16 @@ try:
                 force=force,
                 dry_run=dry_run,
             ):
-                if report.result in (WorktreeResult.DELETED,
-                                     WorktreeResult.SKIPPED_DRY_RUN):
-                    status = "ok"
-                elif report.result == WorktreeResult.DELETED_BRANCH:
-                    status = "ok"
-                elif report.result == WorktreeResult.SKIPPED_NO_WORKTREE:
-                    status = "notneeded"
-                else:
-                    status = "error"
-
                 yield get_status_dict(
                     action="worktree-delete",
                     ds=ds,
                     path=str(report.destination),
-                    status=status,
+                    status=_status(report.result),
                     message=report.message,
                     dataset_path=report.dataset_path,
                     branch=report.branch,
-                    branch_deleted=report.result == WorktreeResult.DELETED_BRANCH,
-                    dry_run=report.result == WorktreeResult.SKIPPED_DRY_RUN,
+                    result=report.result.name,
+                    dry_run=dry_run,
                     type="dataset",
                 )
 
@@ -559,39 +414,11 @@ try:
             datalad worktree-fetch -n /tmp/worktrees/runs
         """
 
-        @staticmethod
-        def custom_result_renderer(res, **kwargs):
-            if res["action"] != "worktree-fetch":
-                default_result_renderer(res)
-                return
-
-            label = res.get("dataset_path", "") or "."
-            status = res.get("status")
-            if status == "ok":
-                word = "mtimes" if res.get("mtimes") else "fetch"
-                color = ac.CYAN if res.get("mtimes") else ac.GREEN
-                ui.message("{} {} ({})".format(
-                    ac.color_word(word, color), label, res.get("message", ""),
-                ))
-            elif status == "notneeded":
-                ui.message("{}   {} ({})".format(
-                    ac.color_word("skip", ac.YELLOW),
-                    label, res.get("message", ""),
-                ))
-            else:
-                ui.message("{} {}: {}".format(
-                    ac.color_word("error", ac.RED),
-                    label, res.get("message", ""),
-                ))
+        custom_result_renderer = staticmethod(_render)
 
         @staticmethod
         def custom_result_summary_renderer(results):
-            fetched = sum(
-                1 for res in results
-                if res.get("action") == "worktree-fetch"
-                and res.get("status") == "ok" and not res.get("mtimes")
-            )
-            ui.message(f"{fetched} datasets fetched")
+            ui.message(_summary("fetch", results))
 
         _params_ = dict(
             target=Parameter(
@@ -622,7 +449,6 @@ try:
         @eval_results
         def __call__(target=None, dataset=None, dry_run=False,
                      no_mtimes=False):
-            from datalad_worktree.core import SKIPPED_RESULTS, WorktreeResult
             from datalad_worktree.fetch import (
                 fetch_nested_worktrees,
                 resolve_fetch_source,
@@ -637,24 +463,17 @@ try:
                 dry_run=dry_run,
                 preserve_mtimes=not no_mtimes,
             ):
-                if report.result in (
-                    WorktreeResult.FETCHED, WorktreeResult.MTIMES_SYNCED,
-                ):
-                    status = "ok"
-                elif report.result in SKIPPED_RESULTS:
-                    status = "notneeded"
-                else:
-                    status = "error"
-
                 yield get_status_dict(
                     action="worktree-fetch",
                     path=str(report.destination),
-                    status=status,
+                    status=_status(report.result),
                     message=report.message,
                     source=str(report.source),
                     dataset_path=report.dataset_path,
                     branch=report.branch,
-                    mtimes=report.result == WorktreeResult.MTIMES_SYNCED,
+                    result=report.result.name,
+                    dry_run=dry_run,
+                    worktree_root=str(worktree_root),
                     type="dataset",
                 )
 
@@ -663,30 +482,11 @@ except ImportError:
         "DataLad not available; datalad worktree commands not registered"
     )
 
-    class WorktreeAdd:
+    class _Unavailable:
         """Placeholder when DataLad is not installed."""
         def __call__(self, *args, **kwargs):
             raise RuntimeError(
                 "DataLad is not installed. Use the standalone CLI: worktree"
             )
 
-    class WorktreeList:
-        """Placeholder when DataLad is not installed."""
-        def __call__(self, *args, **kwargs):
-            raise RuntimeError(
-                "DataLad is not installed. Use the standalone CLI: worktree"
-            )
-
-    class WorktreeDelete:
-        """Placeholder when DataLad is not installed."""
-        def __call__(self, *args, **kwargs):
-            raise RuntimeError(
-                "DataLad is not installed. Use the standalone CLI: worktree"
-            )
-
-    class WorktreeFetch:
-        """Placeholder when DataLad is not installed."""
-        def __call__(self, *args, **kwargs):
-            raise RuntimeError(
-                "DataLad is not installed. Use the standalone CLI: worktree"
-            )
+    WorktreeAdd = WorktreeList = WorktreeDelete = WorktreeFetch = _Unavailable

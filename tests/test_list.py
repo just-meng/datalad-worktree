@@ -26,19 +26,23 @@ def _create_worktrees(superds: dict, name: str, branch: str) -> Path:
     return wt_path
 
 
+DATASETS = (".", "sub-01", "sub-01/derivatives", "sub-02")
+
+
+def _worktree_counts(superds: dict) -> dict[str, int]:
+    return {
+        ds_wt.dataset_path: sum(not w.bare for w in ds_wt.worktrees)
+        for ds_wt in list_nested_worktrees(superds["super"])
+    }
+
+
 class TestListNestedWorktrees:
 
     def test_lists_extra_worktrees(self, superds: dict):
-        """After creating worktrees, list shows them."""
+        """Every dataset of the hierarchy, each with its checkout and the new worktree."""
         _create_worktrees(superds, "list-test", "feat/list")
-        results = list_nested_worktrees(superds["super"])
 
-        # Every dataset should now have 2 non-bare worktrees (main + new)
-        for ds_wt in results:
-            non_bare = [w for w in ds_wt.worktrees if not w.bare]
-            assert len(non_bare) == 2, (
-                f"{ds_wt.dataset_path} has {len(non_bare)} worktrees, expected 2"
-            )
+        assert _worktree_counts(superds) == dict.fromkeys(DATASETS, 2)
 
     def test_prunes_externally_deleted_worktree(self, superds: dict):
         """A worktree directory removed outside the tool (e.g. `rm -rf`
@@ -48,12 +52,7 @@ class TestListNestedWorktrees:
 
         shutil.rmtree(wt_path)
 
-        results = list_nested_worktrees(superds["super"])
-        for ds_wt in results:
-            non_bare = [w for w in ds_wt.worktrees if not w.bare]
-            assert len(non_bare) == 1, (
-                f"{ds_wt.dataset_path} still lists a stale worktree: {non_bare}"
-            )
+        assert _worktree_counts(superds) == dict.fromkeys(DATASETS, 1)
 
 
 # ── Grouping (issue #13) ─────────────────────────────────────────────────────

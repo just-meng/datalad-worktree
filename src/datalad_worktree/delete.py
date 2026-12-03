@@ -6,37 +6,31 @@ from __future__ import annotations
 
 import logging
 import shutil
-import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 from datalad_worktree.add import unmerged_worktrees
 from datalad_worktree.core import (
+    GitWorktreeEntry,
     WorktreeReport,
     WorktreeResult,
+    git,
     git_worktree_list,
     git_worktree_prune,
     validate_superds,
 )
-from datalad_worktree.discovery import discover_subdatasets, is_git_repo
+from datalad_worktree.discovery import dataset_repos
 
 logger = logging.getLogger(__name__)
 
 
-def _resolve_target(target: str) -> str:
-    """Determine if target is a path or branch name."""
-    return "path" if Path(target).exists() else "branch"
-
-
-def _find_worktree_by_path(
-    repo_path: Path, worktree_path: Path,
-) -> Path | None:
+def _find_worktree_by_path(repo_path: Path, worktree_path: Path) -> GitWorktreeEntry | None:
     """Find a worktree entry matching the given path."""
     wt_resolved = worktree_path.resolve()
     for entry in git_worktree_list(repo_path):
         if entry.path.resolve() == wt_resolved:
-            return entry.path
+            return entry
     return None
 
 
@@ -63,13 +57,8 @@ def _worktree_kind(path: Path) -> str:
     annexed dataset git-annex replaces that file with a *symlink* to
     ``<main>/.git/worktrees/<name>``, which ``is_dir()`` follows.
     """
-    result = subprocess.run(
-        [
-            "git", "-C", str(path), "rev-parse",
-            "--path-format=absolute", "--git-dir", "--git-common-dir",
-        ],
-        capture_output=True,
-        text=True,
+    result = git(
+        path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir",
     )
     if result.returncode != 0:
         return "unknown"
@@ -103,9 +92,7 @@ def is_main_worktree(path: Path) -> bool:
     return _worktree_kind(path) == "main"
 
 
-def _find_worktree_by_branch(
-    repo_path: Path, branch: str,
-) -> tuple[Path | None, str | None]:
+def _find_worktree_by_branch(repo_path: Path, branch: str) -> Path | None:
     """
     Find a *linked* non-bare worktree checking out the given branch.
 
@@ -120,8 +107,8 @@ def _find_worktree_by_branch(
             continue
         if is_main_worktree(entry.path):
             continue
-        return entry.path, entry.branch
-    return None, None
+        return entry.path
+    return None
 
 
 def _git_worktree_remove(repo_path: Path, worktree_path: Path) -> str:
@@ -137,22 +124,18 @@ def _git_worktree_remove(repo_path: Path, worktree_path: Path) -> str:
         # rmtree fallback below safe, so it stays.
         return f"refusing to delete {worktree_path}: it is the main working tree"
 
-    cmd = ["git", "-C", str(repo_path), "worktree", "remove", "--force",
-           str(worktree_path)]
-
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = git(repo_path, "worktree", "remove", "--force", str(worktree_path))
     if result.returncode == 0:
         return ""
 
     # Fallback: delete directory manually and prune. Reached when `git
     # worktree remove` fails on a DataLad repo whose .git is a directory
     # rather than a gitlink file, or on a worktree containing submodules.
-    wt = Path(worktree_path)
-    if wt.exists():
+    if worktree_path.exists():
         try:
-            shutil.rmtree(wt)
+            shutil.rmtree(worktree_path)
         except OSError as e:
-            return f"failed to delete {wt}: {e}"
+            return f"failed to delete {worktree_path}: {e}"
         git_worktree_prune(repo_path)
         return ""
 
@@ -169,16 +152,9 @@ def _predict(
     everything here would be deleted.
     """
     for t in targets:
-        def report(message: str) -> WorktreeReport:
-            return WorktreeReport(
-                dataset_path=t.dataset_path, source=t.repo_path,
-                destination=t.worktree_path, result=WorktreeResult.SKIPPED_DRY_RUN,
-                branch=t.branch, message=message,
-            )
-
-        yield report("would delete")
+        yield t.report(WorktreeResult.SKIPPED_DRY_RUN, "would delete")
         if delete_branch and t.branch:
-            yield report(f"would delete branch '{t.branch}'")
+            yield t.report(WorktreeResult.SKIPPED_DRY_RUN, f"would delete branch '{t.branch}'")
 
 
 def _git_branch_delete(repo_path: Path, branch: str, force: bool = False) -> str:
@@ -186,12 +162,7 @@ def _git_branch_delete(repo_path: Path, branch: str, force: bool = False) -> str
     Delete a branch. Uses -d (safe) by default, -D (force) if force=True.
     Returns error message or empty string.
     """
-    flag = "-D" if force else "-d"
-    result = subprocess.run(
-        ["git", "-C", str(repo_path), "branch", flag, branch],
-        capture_output=True,
-        text=True,
-    )
+    result = git(repo_path, "branch", "-D" if force else "-d", branch)
     if result.returncode != 0:
         return result.stderr.strip()
     return ""
@@ -204,6 +175,25 @@ class DeleteTarget:
     repo_path: Path     # path to the original repository
     worktree_path: Path # path to the worktree to delete
     branch: str         # branch name (or "" if unknown)
+
+    def report(self, result: WorktreeResult, message: str = "") -> WorktreeReport:
+        return WorktreeReport(
+            dataset_path=self.dataset_path,
+            source=self.repo_path,
+            destination=self.worktree_path,
+            result=result,
+            branch=self.branch,
+            message=message,
+        )
+
+
+def _no_worktree(
+    dataset_path: str, repo_path: Path, destination: Path, message: str, branch: str = "",
+) -> WorktreeReport:
+    return WorktreeReport(
+        dataset_path=dataset_path, source=repo_path, destination=destination,
+        result=WorktreeResult.SKIPPED_NO_WORKTREE, branch=branch, message=message,
+    )
 
 
 def resolve_delete_targets(
@@ -221,75 +211,35 @@ def resolve_delete_targets(
         Datasets where no matching worktree was found.
     """
     superds_path = validate_superds(superds_path)
-    mode = _resolve_target(target)
-
-    if mode == "path":
-        worktree_root = Path(target).resolve()
-    else:
-        worktree_root = None
-
-    # Collect all datasets: super + installed subs
-    all_datasets: list[tuple[str, Path]] = [(".", superds_path)]
-    for subds in discover_subdatasets(superds_path):
-        if subds.installed and is_git_repo(subds.abs_path):
-            all_datasets.append((subds.rel_path, subds.abs_path))
-
-    # Process deepest first for deletion
-    all_datasets.reverse()
+    by_path = Path(target).exists()
+    worktree_root = Path(target).resolve()
 
     targets: list[DeleteTarget] = []
     skipped: list[WorktreeReport] = []
-
-    for dataset_path, repo_path in all_datasets:
-        if mode == "path":
-            if dataset_path == ".":
-                wt_path = worktree_root
-            else:
-                wt_path = worktree_root / dataset_path
-
-            if is_main_worktree(wt_path):
-                skipped.append(WorktreeReport(
-                    dataset_path=dataset_path,
-                    source=repo_path,
-                    destination=wt_path,
-                    result=WorktreeResult.SKIPPED_NO_WORKTREE,
-                    branch="",
-                    message=f"{wt_path} is the main working tree, not a worktree",
-                ))
-                continue
-
-            found = _find_worktree_by_path(repo_path, wt_path)
-            if found is None:
-                skipped.append(WorktreeReport(
-                    dataset_path=dataset_path,
-                    source=repo_path,
-                    destination=wt_path,
-                    result=WorktreeResult.SKIPPED_NO_WORKTREE,
-                    branch="",
-                    message=f"no worktree at {wt_path}",
-                ))
-                continue
-            wt_path = found
-            branch = ""
-            for entry in git_worktree_list(repo_path):
-                if entry.path.resolve() == wt_path.resolve():
-                    branch = entry.branch or ""
-                    break
-            targets.append(DeleteTarget(dataset_path, repo_path, wt_path, branch))
-
-        else:  # mode == "branch"
-            wt_path, found_branch = _find_worktree_by_branch(repo_path, target)
+    # Deepest first, so children are deleted before their parents
+    for dataset_path, repo_path in reversed(dataset_repos(superds_path)):
+        if not by_path:
+            wt_path = _find_worktree_by_branch(repo_path, target)
             if wt_path is None:
-                skipped.append(WorktreeReport(
-                    dataset_path=dataset_path,
-                    source=repo_path,
-                    destination=repo_path,
-                    result=WorktreeResult.SKIPPED_NO_WORKTREE,
-                    branch=target,
-                    message=f"no worktree on branch '{target}'",
-                ))
-                continue
-            targets.append(DeleteTarget(dataset_path, repo_path, wt_path, target))
+                skipped.append(_no_worktree(dataset_path, repo_path, repo_path,
+                                            f"no worktree on branch '{target}'", target))
+            else:
+                targets.append(DeleteTarget(dataset_path, repo_path, wt_path, target))
+            continue
+
+        wt_path = worktree_root / dataset_path
+        if is_main_worktree(wt_path):
+            skipped.append(_no_worktree(dataset_path, repo_path, wt_path,
+                                        f"{wt_path} is the main working tree, not a worktree"))
+            continue
+        found = _find_worktree_by_path(repo_path, wt_path)
+        if found is None:
+            skipped.append(_no_worktree(dataset_path, repo_path, wt_path,
+                                        f"no worktree at {wt_path}"))
+        else:
+            targets.append(
+                DeleteTarget(dataset_path, repo_path, found.path, found.branch or "")
+            )
 
     return targets, skipped
 
@@ -330,8 +280,6 @@ def delete_nested_worktrees(
         One report per dataset processed.
     """
     targets, skipped = resolve_delete_targets(superds_path, target)
-
-    # Yield skipped reports
     yield from skipped
 
     # ── Pre-flight: all-or-nothing, like add ─────────────────────────────
@@ -343,17 +291,12 @@ def delete_nested_worktrees(
         # A kept branch keeps its commits, so only a worktree whose commits
         # go with it is checked: its branch is deleted, or it has none.
         refused = unmerged_worktrees([
-            (t.dataset_path, t.repo_path, Path(t.worktree_path)) for t in targets
+            (t.dataset_path, t.repo_path, t.worktree_path) for t in targets
             if delete_branch or not t.branch
         ])
         if refused:
             for dataset_path, message in refused:
-                t = by_path[dataset_path]
-                yield WorktreeReport(
-                    dataset_path=t.dataset_path, source=t.repo_path,
-                    destination=t.worktree_path, result=WorktreeResult.FAILED,
-                    branch=t.branch, message=message,
-                )
+                yield by_path[dataset_path].report(WorktreeResult.FAILED, message)
             return
 
     # -n stops here, so it refuses exactly what the real run refuses.
@@ -361,50 +304,17 @@ def delete_nested_worktrees(
         yield from _predict(targets, delete_branch)
         return
 
-    # Delete each target
     for t in targets:
         err = _git_worktree_remove(t.repo_path, t.worktree_path)
         if err:
-            yield WorktreeReport(
-                dataset_path=t.dataset_path,
-                source=t.repo_path,
-                destination=t.worktree_path,
-                result=WorktreeResult.FAILED,
-                branch=t.branch,
-                message=err,
-            )
+            yield t.report(WorktreeResult.FAILED, err)
             continue
+        yield t.report(WorktreeResult.DELETED)
 
-        yield WorktreeReport(
-            dataset_path=t.dataset_path,
-            source=t.repo_path,
-            destination=t.worktree_path,
-            result=WorktreeResult.DELETED,
-            branch=t.branch,
-        )
-
-        # Delete branch unless asked to keep it
         if delete_branch and t.branch:
             err = _git_branch_delete(t.repo_path, t.branch, force=force)
-            if err:
-                yield WorktreeReport(
-                    dataset_path=t.dataset_path,
-                    source=t.repo_path,
-                    destination=t.worktree_path,
-                    result=WorktreeResult.FAILED,
-                    branch=t.branch,
-                    message=f"branch delete failed: {err}",
-                )
-            else:
-                yield WorktreeReport(
-                    dataset_path=t.dataset_path,
-                    source=t.repo_path,
-                    destination=t.worktree_path,
-                    result=WorktreeResult.DELETED_BRANCH,
-                    branch=t.branch,
-                )
+            yield (t.report(WorktreeResult.FAILED, f"branch delete failed: {err}") if err
+                   else t.report(WorktreeResult.DELETED_BRANCH))
 
-    # Prune all repos
-    all_repos = {t.repo_path for t in targets}
-    for repo_path in all_repos:
+    for repo_path in {t.repo_path for t in targets}:
         git_worktree_prune(repo_path)
