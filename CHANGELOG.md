@@ -6,6 +6,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ### Added
 
+- `exec` runs a command in a throwaway worktree, fetches its commits and deletes the worktree, so that several `datalad run` jobs, from Snakemake for example, can run at once. The job runs on HEAD. For Snakemake, it's used through snakemake-executor-plugin-worktree.
 - `worktree <branch>` prints the path of the worktree on `branch`, so `cd (worktree runs)` gets you there.
 - `add` and `fetch` carry Snakemake's provenance records (`.snakemake/metadata/`) along with mtimes, so a fetched output no longer reruns for "code has changed since last execution".
 

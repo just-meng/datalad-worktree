@@ -107,6 +107,27 @@ worktree fetch             # new code and inputs in
 - A dataset the worktree never changed is skipped.
 - A detached HEAD in any of the worktree's datasets refuses the whole fetch.
 
+## `worktree exec`
+
+```
+worktree exec [-d <dataset>] -- <command...>
+
+  -d, --dataset <path>      superdataset root (default: current directory)
+```
+
+```bash
+worktree exec -- datalad run --explicit -o out.dat "make out.dat"
+```
+
+Runs one command in a throwaway worktree and brings its results home, so that several `datalad run` jobs can run at once. In one checkout they would race on the index and on HEAD.
+
+- Creates nested worktrees on a new branch `exec-<id>` in `<git-dir>/worktree-exec/`, runs the command at their root, fetches its commits and deletes the worktrees.
+- The worktree is checked out from HEAD. Uncommitted changes in the main checkout don't reach the command.
+- Only creating, fetching and deleting are serialized, by a lock in the git dir. The command runs in parallel with other `exec`s.
+- If the command fails, or its results can't be fetched, the worktree is kept and its path logged. `worktree delete <path>` removes it.
+- Exits with the command's exit code, or 1 if a worktree step failed. Reports go to stderr, so stdout is the command's own.
+- For Snakemake, use [snakemake-executor-plugin-worktree](https://github.com/just-meng/snakemake-executor-plugin-worktree) rather than `exec` in the rules. Snakemake deletes a rule's stale outputs in the directory its job runs in. With `exec` inside a rule that's the main checkout, and the job's worktree, checked out from HEAD, still has the old outputs.
+
 ## `worktree delete`
 
 ```

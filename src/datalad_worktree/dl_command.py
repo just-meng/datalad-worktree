@@ -1,6 +1,6 @@
 """
 DataLad command interfaces for worktree-add, worktree-list, worktree-delete,
-and worktree-fetch.
+worktree-fetch and worktree-exec.
 
 Requires DataLad to be installed.
 """
@@ -477,6 +477,61 @@ try:
                     type="dataset",
                 )
 
+    # ── worktree-exec ────────────────────────────────────────────────────
+
+    @build_doc
+    class WorktreeExec(Interface):
+        """Run a command in a throwaway worktree, then fetch its commits.
+
+        Creates nested worktrees on a fresh branch inside the git dir, runs
+        the command at their root, fetches the commits it made and deletes
+        the worktrees. Several can run at once: only creating, fetching and
+        deleting take a lock. If the command fails or its commits can't be
+        fetched, the worktree is kept and its path logged.
+
+        Examples::
+
+            datalad worktree-exec -- datalad run -o out.dat "make out.dat"
+        """
+
+        _params_ = dict(
+            dataset=Parameter(
+                args=("-d", "--dataset"),
+                doc="""Superdataset root (default: current directory)""",
+                constraints=EnsureStr() | EnsureNone(),
+            ),
+            cmd=Parameter(
+                args=("cmd",),
+                nargs="...",
+                metavar="COMMAND",
+                doc="""Command to run at the worktree's root""",
+            ),
+        )
+
+        @staticmethod
+        @eval_results
+        def __call__(cmd=None, dataset=None):
+            from datalad_worktree.exec_cmd import exec_in_worktree
+
+            command = list(cmd or [])
+            if command[:1] == ["--"]:
+                command = command[1:]
+            superds = Path(dataset).resolve() if dataset else Path.cwd()
+            if not command:
+                yield get_status_dict(
+                    action="worktree-exec", path=str(superds), status="error",
+                    message="no command given", type="dataset",
+                )
+                return
+            code = exec_in_worktree(superds, command, lambda report: None)
+            yield get_status_dict(
+                action="worktree-exec",
+                path=str(superds),
+                status="ok" if code == 0 else "error",
+                message=f"exit code {code}",
+                type="dataset",
+            )
+
 except ImportError:
     logger.debug(
         "DataLad not available; datalad worktree commands not registered"
@@ -490,3 +545,4 @@ except ImportError:
             )
 
     WorktreeAdd = WorktreeList = WorktreeDelete = WorktreeFetch = _Unavailable
+    WorktreeExec = _Unavailable
