@@ -52,6 +52,8 @@ class TestListNestedWorktrees:
         #51: a worktree made from a subdataset is listed after the
         superdataset's hierarchy, in a section of its own -- also when the
         superdataset has no worktree, whose checkout then still heads the list.
+        The main group is only that checkout: the subdatasets' own checkouts
+        don't join it because some worktree was made from them.
         """
         reports = list(create_nested_worktrees(
             superds_path=superds["super"] / "sub-01",
@@ -67,8 +69,7 @@ class TestListNestedWorktrees:
         lines = [(kind, text.split()[0]) for kind, text, _ in listing(entries)]
 
         assert lines == [
-            ("heading", "master"), ("entry", "."), ("entry", "sub-01"),
-            ("entry", "sub-01/derivatives"),
+            ("heading", "master"), ("entry", "."),
             ("section", SUBDATASET_SECTION.split()[0]),
             ("heading", "feat/sub"), ("entry", "sub-01"),
             ("entry", "sub-01/derivatives"),

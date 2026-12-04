@@ -52,23 +52,25 @@ def extra_worktrees(
     results: list[DatasetWorktrees],
 ) -> Iterator[tuple[str, GitWorktreeEntry, bool]]:
     """
-    ``(dataset_path, worktree, is_main)`` for each dataset with worktrees.
+    ``(dataset_path, worktree, is_main)`` for every worktree, and the
+    superdataset's own checkout to head the main group.
 
-    A dataset whose only working tree is its own checkout is left out, so a
-    hierarchy without worktrees lists nothing. The superdataset's checkout is
-    the exception once anything is listed: it is the root the main group is
-    found by, and without it the subdatasets' own checkouts were taken for
-    worktrees made from them.
+    The subdatasets' own checkouts are left out. Listed whenever their
+    dataset had a worktree anywhere, they made the main group grow with
+    every unrelated worktree; their paths follow from the superdataset's
+    anyway. The superdataset's checkout stays: it is the root the main group
+    is found by, without which the hierarchy's datasets were taken for
+    worktrees made from subdatasets. A hierarchy without worktrees lists
+    nothing.
     """
-    found = []
-    for ds_wt in results:
-        worktrees = [w for w in ds_wt.worktrees if not w.bare]
-        for wt in worktrees:
-            is_main = wt.path.resolve() == ds_wt.source.resolve()
-            if len(worktrees) > 1 or (ds_wt.dataset_path == "." and is_main):
-                found.append((ds_wt.dataset_path, wt, is_main))
-    if any(not is_main for _, _, is_main in found):
-        yield from found
+    found = [
+        (ds_wt.dataset_path, wt, wt.path.resolve() == ds_wt.source.resolve())
+        for ds_wt in results for wt in ds_wt.worktrees if not wt.bare
+    ]
+    worktrees = [entry for entry in found if not entry[2]]
+    if worktrees:
+        yield from (entry for entry in found if entry[0] == "." and entry[2])
+        yield from worktrees
 
 
 # Stand-in branch name for a worktree with no branch checked out.

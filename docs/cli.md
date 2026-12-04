@@ -158,12 +158,11 @@ worktree list [options]
   -d, --dataset <path>      superdataset root (default: current directory)
 ```
 
-`worktree` with no subcommand runs `list`, in the standalone CLI only. The listing shows datasets that have worktrees beyond the main checkout, grouped by the hierarchy each belongs to, with the main checkout's group first. Worktrees made from a subdataset come last, under "made from subdatasets":
+`worktree` with no subcommand runs `list`, in the standalone CLI only. The listing shows the worktrees, grouped by the hierarchy each belongs to, after the superdataset's own checkout. Worktrees made from a subdataset come last, under "made from subdatasets". Without any worktree, it lists nothing.
 
 ```
 master
   .             /mnt/Data/et_psychedelics
-  processed/2p  /mnt/Data/et_psychedelics/processed/2p
 somata
   .             /mnt/Data/worktrees/somata
   processed/2p  /mnt/Data/worktrees/somata/processed/2p
