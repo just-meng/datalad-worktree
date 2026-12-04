@@ -170,6 +170,7 @@ try:
             from datalad.distribution.dataset import require_dataset
 
             from datalad_worktree.add import create_nested_worktrees
+            from datalad_worktree.cli import progress
             from datalad_worktree.core import WorktreeResult
 
             ds = require_dataset(
@@ -196,7 +197,7 @@ try:
                 if report.result == WorktreeResult.STARTING:
                     # Progress indicator — render directly, don't yield
                     # as a DataLad result (it's not a final state)
-                    ui.message(f"  ...  {report.dataset_path}")
+                    ui.message(progress(report))
                     continue
 
                 yield get_status_dict(
@@ -359,6 +360,8 @@ try:
         ):
             from datalad.distribution.dataset import require_dataset
 
+            from datalad_worktree.cli import progress
+            from datalad_worktree.core import WorktreeResult
             from datalad_worktree.delete import delete_nested_worktrees
 
             ds = require_dataset(
@@ -374,6 +377,9 @@ try:
                 force=force,
                 dry_run=dry_run,
             ):
+                if report.result == WorktreeResult.STARTING:
+                    ui.message(progress(report))
+                    continue
                 yield get_status_dict(
                     action="worktree-delete",
                     ds=ds,

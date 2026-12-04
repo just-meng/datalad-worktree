@@ -37,6 +37,20 @@ class TestRenderReport:
         assert silent == ""
 
 
+    @pytest.mark.parametrize("tty", [True, False])
+    def test_progress_names_the_step(self, tty, monkeypatch, capsys):
+        _Colors.disable()
+        monkeypatch.setattr("sys.stdout.isatty", lambda: tty)
+        _render_report(WorktreeReport(
+            dataset_path="sub-01", source=Path("/src/sub-01"),
+            destination=Path("/dst/sub-01"), result=WorktreeResult.STARTING,
+            branch="feat/x", message="deleting",
+        ))
+
+        out = capsys.readouterr().out
+        assert out == ("  ...  deleting sub-01\r" if tty else "")
+
+
 class TestMainCLI:
     def test_bare_invocation_lists(self, superds: dict, monkeypatch, capsys):
         """`worktree` with no subcommand behaves like `worktree list`."""

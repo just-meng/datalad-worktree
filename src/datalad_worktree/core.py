@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 class WorktreeResult(Enum):
     """Outcome of a single worktree operation."""
-    STARTING = auto()              # about to create/delete (progress indicator)
+    STARTING = auto()              # about to create/delete; the message names the step
     CREATED = auto()
     SKIPPED_NOT_INSTALLED = auto()
     SKIPPED_NOT_GIT_REPO = auto()

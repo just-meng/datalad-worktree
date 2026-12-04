@@ -48,6 +48,22 @@ class TestDeleteByPath:
         assert deleted_paths.index("sub-01") < deleted_paths.index(".")
         assert deleted_paths.index("sub-02") < deleted_paths.index(".")
 
+    def test_progress_before_each_deletion(self, superds: dict):
+        """Each deletion is announced before it starts, since it can take minutes."""
+        wt_path = _create_worktrees(superds, "rm-progress", "feat/rm-progress")
+
+        reports = list(delete_nested_worktrees(
+            superds_path=superds["super"],
+            target=str(wt_path),
+        ))
+
+        steps = [(r.result, r.dataset_path, r.message) for r in reports]
+        deletions = [i for i, (result, _, _) in enumerate(steps)
+                     if result == WorktreeResult.DELETED]
+        assert len(deletions) == 4
+        for i in deletions:
+            assert steps[i - 1] == (WorktreeResult.STARTING, steps[i][1], "deleting")
+
 
 class TestWhatDeleteDiscards:
     def test_uncommitted_changes_are_discarded(self, superds: dict):
