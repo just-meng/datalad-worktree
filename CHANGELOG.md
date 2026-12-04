@@ -13,6 +13,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ### Fixed
 
+- `python -m datalad_worktree` exits with the command's exit code. It exited 0 whatever happened, so the Snakemake executor, which runs it, reported a job whose command failed as a success, and on a rerun accepted the job's stale output.
 - `fetch` no longer fails with "merge failed: fatal: stash failed" when it merges a diverged dataset. `git merge` saves local changes with `git stash create` first, which under parallel `exec` jobs now and then failed silently. `fetch` now builds the merge commit with `git merge-tree` and fast-forwards to it, which never stashes. The merge commit is the same.
 - `add` and `delete` touch only a worktree of the dataset they run in that isn't part of a superdataset's worktree, and `add` only a branch that isn't checked out elsewhere. Run from a subdataset, both used to replace or delete that subdataset's part of a superdataset's worktree, silently leaving the superdataset's worktree with a part missing or on another branch; and `delete <branch>` run from a superdataset deleted worktrees made from its subdatasets. Everything else is now refused, even with `-f`, by a message that names its ground: the path or the branch. A refused path used to read "worktree root already exists", and `delete <main checkout>` was skipped rather than refused.
 

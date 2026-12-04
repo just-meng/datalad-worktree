@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -49,6 +51,22 @@ class TestRenderReport:
 
         out = capsys.readouterr().out
         assert out == ("  ...  deleting sub-01\r" if tty else "")
+
+
+def test_python_m_passes_the_exit_code_on(superds: dict):
+    """
+    `python -m datalad_worktree`, which the Snakemake executor runs, exits
+    with what the command returns. It exited 0 whatever happened, so a job
+    whose command failed was reported a success, and on a rerun its stale
+    output was accepted.
+    """
+    result = subprocess.run(
+        [sys.executable, "-m", "datalad_worktree", "exec",
+         "-d", str(superds["super"]), "--", "sh", "-c", "exit 3"],
+        capture_output=True, text=True, check=False,
+    )
+
+    assert result.returncode == 3, result.stderr
 
 
 class TestMainCLI:
