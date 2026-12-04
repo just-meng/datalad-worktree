@@ -6,6 +6,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ### Changed
 
+- When `add` refuses because a subdataset's branch is checked out as part of a superdataset's worktree, it names that worktree and the superdataset. The bare path left unclear why `-f` didn't replace it (#52).
 - `list` shows worktrees made from a subdataset last, under "made from subdatasets". They were listed like the superdataset's own hierarchies, under their branch (#51).
 - `list` shows only the superdataset's own checkout in its main group. The subdatasets' checkouts were listed there whenever any worktree had been made from them, so the group grew with every unrelated worktree.
 - `delete`, and `add` when it replaces a worktree, show a progress line while each worktree is being deleted, as `add` already did while creating one. Progress lines name the step: `... creating code`, `... deleting code`. Deleting can take minutes, and the terminal stayed silent until it finished.

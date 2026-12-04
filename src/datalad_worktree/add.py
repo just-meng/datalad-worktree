@@ -21,6 +21,7 @@ from datalad_worktree.core import (
     git_current_branch,
     git_worktree_list,
     is_git_repo,
+    toplevel,
     validate_superds,
 )
 from datalad_worktree.discovery import (
@@ -306,8 +307,35 @@ def _preflight_check(
             continue
         if replacing and at.resolve() == (worktree_root / ds.rel_path).resolve():
             continue
-        errors.append((ds.rel_path, f"branch '{branch}' is already checked out at {at}"))
+        errors.append((ds.rel_path, _checked_out_message(branch, at)))
     return errors
+
+
+def _checked_out_message(branch: str, at: Path) -> str:
+    """
+    Why ``branch`` can't be used: it is checked out at ``at``.
+
+    When ``at`` is part of a larger worktree -- a subdataset checkout inside
+    a worktree of one of its superdatasets -- the message names that worktree
+    and its superdataset. The bare path left it unclear why ``-f`` didn't
+    replace it (#52): replacing it would cut a dataset out of that worktree.
+    The outermost enclosing worktree is named, since it is the one the user
+    made. A linked worktree's git dir differs from its common dir; that is
+    what tells it from a subdataset checkout, whose .git is a file as well.
+    """
+    outermost = None
+    path = at
+    while path.parent != path and (top := toplevel(path.parent)) is not None:
+        dirs = git(top, "rev-parse", "--path-format=absolute",
+                   "--git-dir", "--git-common-dir").stdout.split()
+        if len(dirs) == 2 and dirs[0] != dirs[1]:
+            outermost = top
+        path = top
+    if outermost is None:
+        return f"branch '{branch}' is already checked out at {at}"
+    superdataset = git_worktree_list(outermost)[0].path
+    return (f"branch '{branch}' is checked out in {outermost}, "
+            f"a worktree of the superdataset {superdataset}")
 
 
 def create_nested_worktrees(
