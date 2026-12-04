@@ -251,7 +251,8 @@ def test_is_main_worktree(text2git_ds: Path, tmp_path: Path, case: str, is_main:
 def test_delete_never_removes_the_main_checkout(text2git_ds: Path, run_from: str, by: str):
     """
     Whichever way it is named, and wherever delete runs from, the main
-    checkout is skipped as not a worktree.
+    checkout is never deleted: by branch it is skipped as not a worktree, by
+    path refused as the main checkout.
 
     The regression destroyed the dataset and reported DELETED. Run from a
     worktree, the checkout it was created from is just another entry in
@@ -271,7 +272,9 @@ def test_delete_never_removes_the_main_checkout(text2git_ds: Path, run_from: str
         target=main_branch if by == "branch" else str(text2git_ds),
     ))
 
-    assert [r.result for r in reports] == [WorktreeResult.SKIPPED_NO_WORKTREE]
+    expected = (WorktreeResult.SKIPPED_NO_WORKTREE if by == "branch"
+                else WorktreeResult.FAILED)
+    assert [r.result for r in reports] == [expected]
     assert (text2git_ds / "precious.txt").exists()
     assert (text2git_ds / ".git").exists()
 

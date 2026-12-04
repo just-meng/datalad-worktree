@@ -20,7 +20,9 @@ from datalad_worktree.core import (
     git_branch_exists,
     git_current_branch,
     git_worktree_list,
+    branch_refusal,
     is_git_repo,
+    path_refusal,
     validate_superds,
 )
 from datalad_worktree.discovery import (
@@ -288,26 +290,23 @@ def _preflight_check(
     worktree_root: Path, branch: str, datasets: list[SubDataset], replacing: bool,
 ) -> list[tuple[str, str]]:
     """
-    Check all datasets before creating any worktrees.
+    Refuse ``branch`` in every dataset where it is checked out elsewhere.
 
     ``replacing`` says the worktree at ``worktree_root`` is being replaced, so
-    that its own path and its own branch checkouts are not reported as
-    conflicts.
+    that its own branch checkouts are not reported as conflicts.
 
     Returns a list of (dataset_path, error_message) pairs. Empty means all clear.
     """
     errors: list[tuple[str, str]] = []
     for ds in datasets:
-        if ds.rel_path == "." and worktree_root.exists() and not replacing:
-            errors.append((".", f"worktree root already exists: {worktree_root}"))
-            continue
         at = git_branch_checked_out_at(ds.abs_path, branch)
         if at is None:
             continue
         if replacing and at.resolve() == (worktree_root / ds.rel_path).resolve():
             continue
-        errors.append((ds.rel_path, f"branch '{branch}' is already checked out at {at}"))
+        errors.append((ds.rel_path, branch_refusal(branch, at)))
     return errors
+
 
 
 def create_nested_worktrees(
@@ -418,7 +417,10 @@ def create_nested_worktrees(
     # An existing worktree is only looked up here, and deleted once every
     # check has passed, so that a refusal leaves it in place.
     existing = existing_worktrees(worktree_root, usable)
-    refusals = [] if discard_unmerged else unmerged_worktrees(existing)
+    refusal = path_refusal(superds_path, worktree_root)
+    refusals = [(".", refusal)] if refusal else []
+    if not refusals and not discard_unmerged:
+        refusals = unmerged_worktrees(existing)
 
     # --follow-parent: the commit must resolve, and each recorded commit must
     # be an object the subdataset actually has -- the realistic failure is

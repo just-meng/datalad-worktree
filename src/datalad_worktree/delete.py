@@ -15,9 +15,12 @@ from datalad_worktree.core import (
     GitWorktreeEntry,
     WorktreeReport,
     WorktreeResult,
+    branch_refusal,
+    enclosing_worktree,
     git,
     git_worktree_list,
     git_worktree_prune,
+    path_refusal,
     validate_superds,
 )
 from datalad_worktree.discovery import dataset_repos
@@ -244,6 +247,38 @@ def resolve_delete_targets(
     return targets, skipped
 
 
+def _refusals(
+    superds_path: Path, target: str, targets: list[DeleteTarget],
+) -> list[WorktreeReport]:
+    """
+    Why ``target`` may not be deleted from ``superds_path``, if it may not.
+
+    Only a worktree of this dataset is deleted, and only when it isn't part
+    of a superdataset's worktree -- the same rule ``add`` applies before it
+    replaces one, -f or not. Named by branch, every dataset's worktree on it
+    must be part of this dataset's: a subdataset's worktree on that branch
+    elsewhere is not this command's to delete.
+    """
+    if Path(target).exists():
+        refusal = path_refusal(superds_path, Path(target))
+        if refusal is None:
+            return []
+        return [WorktreeReport(
+            dataset_path=".", source=superds_path,
+            destination=Path(target).resolve(), result=WorktreeResult.FAILED,
+            branch="", message=refusal,
+        )]
+    root = next((t.worktree_path for t in targets if t.dataset_path == "."), None)
+    if root is not None and enclosing_worktree(root) is not None:
+        root = None
+    return [
+        t.report(WorktreeResult.FAILED, branch_refusal(target, t.worktree_path))
+        for t in targets
+        if root is None
+        or t.worktree_path.resolve() != (root / t.dataset_path).resolve()
+    ]
+
+
 def delete_nested_worktrees(
     superds_path: Path,
     target: str,
@@ -280,6 +315,10 @@ def delete_nested_worktrees(
         One report per dataset processed.
     """
     targets, skipped = resolve_delete_targets(superds_path, target)
+    refused = _refusals(superds_path, target, targets)
+    if refused:
+        yield from refused
+        return
     yield from skipped
 
     # ── Pre-flight: all-or-nothing, like add ─────────────────────────────

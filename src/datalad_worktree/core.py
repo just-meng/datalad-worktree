@@ -188,3 +188,70 @@ def git_branch_checked_out_at(repo_path: Path, branch: str) -> Path | None:
         if entry.branch == branch and not entry.bare:
             return entry.path
     return None
+
+
+# ── What add may replace and delete may delete ───────────────────────────────
+#
+# Only a worktree of the dataset the command runs in, and only when it isn't
+# part of a superdataset's worktree. Everything else is refused, -f or not
+# (-f only discards unmerged commits), with one of these messages, which name
+# the ground: the path, or the branch.
+
+
+def enclosing_worktree(path: Path) -> tuple[Path, Path] | None:
+    """
+    The superdataset worktree that ``path`` is part of, and its main checkout.
+
+    Walks up from ``path`` while each step is a subdataset of the repository
+    above it (a gitlink in its index), so a directory that merely sits inside
+    a worktree doesn't count. The outermost linked worktree on the way is
+    returned, since it is the one the user made. A linked worktree's git dir
+    differs from its common dir; that tells it from a subdataset checkout,
+    whose .git is a file as well. None if ``path`` is part of no worktree.
+    """
+    path = path.resolve()
+    outermost = None
+    while path.parent != path and (top := toplevel(path.parent)) is not None:
+        stage = git(top, "ls-files", "--stage", "--",
+                    str(path.relative_to(top))).stdout.split()
+        if stage[:1] != ["160000"]:
+            break
+        dirs = git(top, "rev-parse", "--path-format=absolute",
+                   "--git-dir", "--git-common-dir").stdout.split()
+        if len(dirs) == 2 and dirs[0] != dirs[1]:
+            outermost = top
+        path = top
+    if outermost is None:
+        return None
+    return outermost, git_worktree_list(outermost)[0].path
+
+
+def path_refusal(dataset: Path, path: Path) -> str | None:
+    """
+    Why the worktree at ``path`` may not be replaced or deleted from
+    ``dataset``, or None if it may (or nothing is there).
+    """
+    path = path.resolve()
+    entries = git_worktree_list(dataset)
+    if entries and path == entries[0].path.resolve():
+        return f"{path} is this dataset's main checkout"
+    if not path.exists():
+        return None
+    if path not in {e.path.resolve() for e in entries[1:]}:
+        return f"{path} is not a worktree of this dataset"
+    enclosing = enclosing_worktree(path)
+    if enclosing is not None:
+        worktree, superdataset = enclosing
+        return (f"{path} is part of {worktree}, "
+                f"a worktree of the superdataset {superdataset}")
+    return None
+
+
+def branch_refusal(branch: str, at: Path) -> str:
+    """Why ``branch``, checked out at ``at``, can't be used or deleted here."""
+    enclosing = enclosing_worktree(at)
+    if enclosing is None:
+        return f"branch '{branch}' is checked out at {at.resolve()}"
+    worktree, superdataset = enclosing
+    return (f"branch '{branch}' is checked out in {worktree}, "
+            f"a worktree of the superdataset {superdataset}")

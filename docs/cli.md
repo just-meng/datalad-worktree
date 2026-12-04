@@ -44,8 +44,7 @@ worktree add -f runs /tmp/worktrees/runs   # ... even if it holds commits never 
 Before changing anything, `add` checks every dataset. If any check fails, it refuses and touches nothing, not even an existing worktree. It refuses when:
 
 - an existing worktree or branch holds commits the main checkout lacks, unless `-f`;
-- a directory at `<worktree-path>` is not one git knows as a worktree;
-- `branch` is checked out in a worktree at another path;
+- `<worktree-path>` exists and is not a worktree this dataset may replace, or `branch` is checked out in another worktree, even with `-f`. See [What `add` and `delete` may touch](#what-add-and-delete-may-touch);
 - with `--follow-parent`, the commit can't be resolved, or a subdataset lacks the commit recorded for it.
 
 Only once every check has passed is an existing worktree deleted and the new ones created. If git still fails partway, for a reason no check can foresee (a stale lock, a full disk), `add` stops and deletes the worktrees it created. A replaced worktree stays deleted: it held nothing the main checkout lacks, or `-f` said to discard it.
@@ -147,8 +146,22 @@ Deletes the worktree in every dataset, deepest first. It does not ask for confir
 
 - The branch is deleted too, unless `--keep-branch`. Uncommitted changes are discarded, as `add` discards them.
 - Before deleting anything, `delete` checks every worktree. Unless `-f`, it refuses and deletes nothing if any worktree has commits the main checkout lacks. With `--keep-branch` these are kept on the branch, so only a worktree with a detached HEAD is refused for them.
+- It refuses, even with `-f`, a target that is not a worktree this dataset may delete. See [What `add` and `delete` may touch](#what-add-and-delete-may-touch).
 - `-n` runs the same checks and stops, so it never promises a deletion the real run refuses.
-- The main working tree is never deleted.
+
+## What `add` and `delete` may touch
+
+`add` replaces, and `delete` deletes, only a worktree of the dataset they run in, and only when it isn't part of a superdataset's worktree. `add` also needs `branch` not to be checked out in any other worktree. Everything else is refused, whatever `-f` says: `-f` only discards commits the main checkout lacks. Each refusal names its ground:
+
+| Ground | Message |
+|---|---|
+| the path is part of a superdataset's worktree | `<path> is part of <worktree>, a worktree of the superdataset <superdataset>` |
+| the path is the main checkout | `<path> is this dataset's main checkout` |
+| the path is anything else: a directory, another dataset's worktree | `<path> is not a worktree of this dataset` |
+| the branch is checked out in another worktree | `branch '<branch>' is checked out at <path>` |
+| ... which is part of a superdataset's worktree | `branch '<branch>' is checked out in <worktree>, a worktree of the superdataset <superdataset>` |
+
+Run from a subdataset, a path inside a worktree of the whole hierarchy names that subdataset's part of it. Replacing or deleting that part would leave the superdataset's worktree with a part missing, or on another branch or commit, so only the superdataset's worktree as a whole is replaced or deleted. Named by branch, `delete` deletes a subdataset's worktree only as part of the dataset's own worktree on that branch. A branch with no worktree at all is skipped.
 
 ## `worktree list`
 
