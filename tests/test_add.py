@@ -52,32 +52,8 @@ class TestCreateNestedWorktrees:
 
         failed = _failed(reports)
         assert [r.dataset_path for r in failed] == ["sub-02"]
-        assert "already checked out" in failed[0].message
+        assert "is checked out at" in failed[0].message
         assert not [r for r in reports if r.result == WorktreeResult.SKIPPED_DRY_RUN]
-
-    def test_refusal_names_the_superdatasets_worktree(self, superds: dict):
-        """
-        #52: a subdataset's branch is in use by a worktree of the whole
-        hierarchy. The refusal names that worktree and its superdataset,
-        which is why -f doesn't replace it.
-        """
-        top = superds["wt_location"] / "top"
-        assert _all_ok(_run_create(
-            superds_path=superds["super"], worktree_path=top, branch="feat/x",
-        ))
-
-        reports = _run_create(
-            superds_path=superds["super"] / "sub-01",
-            worktree_path=superds["wt_location"] / "elsewhere",
-            branch="feat/x",
-            discard_unmerged=True,
-        )
-
-        expected = (f"branch 'feat/x' is checked out in {top.resolve()}, "
-                    f"a worktree of the superdataset {superds['super'].resolve()}")
-        assert {(r.dataset_path, r.message) for r in _failed(reports)} == {
-            (".", expected), ("derivatives", expected),
-        }
 
     def test_creates_a_worktree_per_dataset_all_on_the_branch(self, superds: dict):
         branch = "feat/test"
@@ -192,7 +168,8 @@ class TestReplacingWorktrees:
         reports = _run_create(superds_path=superds["super"],
                               worktree_path=worktree, branch="runs")
 
-        assert any("already exists" in r.message for r in _failed(reports))
+        assert any("is not a worktree of this dataset" in r.message
+                   for r in _failed(reports))
         assert (worktree / "someones-data.txt").exists()
 
     def test_unmerged_work_is_refused_and_nothing_changes(self, superds: dict):
@@ -462,4 +439,3 @@ class TestFollowParent:
         assert [r.dataset_path for r in failed] == ["sub-02"]
         assert "not present in this subdataset" in failed[0].message
         assert not worktree.exists()
-

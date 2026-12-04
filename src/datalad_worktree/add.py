@@ -20,8 +20,9 @@ from datalad_worktree.core import (
     git_branch_exists,
     git_current_branch,
     git_worktree_list,
+    branch_refusal,
     is_git_repo,
-    toplevel,
+    path_refusal,
     validate_superds,
 )
 from datalad_worktree.discovery import (
@@ -289,53 +290,23 @@ def _preflight_check(
     worktree_root: Path, branch: str, datasets: list[SubDataset], replacing: bool,
 ) -> list[tuple[str, str]]:
     """
-    Check all datasets before creating any worktrees.
+    Refuse ``branch`` in every dataset where it is checked out elsewhere.
 
     ``replacing`` says the worktree at ``worktree_root`` is being replaced, so
-    that its own path and its own branch checkouts are not reported as
-    conflicts.
+    that its own branch checkouts are not reported as conflicts.
 
     Returns a list of (dataset_path, error_message) pairs. Empty means all clear.
     """
     errors: list[tuple[str, str]] = []
     for ds in datasets:
-        if ds.rel_path == "." and worktree_root.exists() and not replacing:
-            errors.append((".", f"worktree root already exists: {worktree_root}"))
-            continue
         at = git_branch_checked_out_at(ds.abs_path, branch)
         if at is None:
             continue
         if replacing and at.resolve() == (worktree_root / ds.rel_path).resolve():
             continue
-        errors.append((ds.rel_path, _checked_out_message(branch, at)))
+        errors.append((ds.rel_path, branch_refusal(branch, at)))
     return errors
 
-
-def _checked_out_message(branch: str, at: Path) -> str:
-    """
-    Why ``branch`` can't be used: it is checked out at ``at``.
-
-    When ``at`` is part of a larger worktree -- a subdataset checkout inside
-    a worktree of one of its superdatasets -- the message names that worktree
-    and its superdataset. The bare path left it unclear why ``-f`` didn't
-    replace it (#52): replacing it would cut a dataset out of that worktree.
-    The outermost enclosing worktree is named, since it is the one the user
-    made. A linked worktree's git dir differs from its common dir; that is
-    what tells it from a subdataset checkout, whose .git is a file as well.
-    """
-    outermost = None
-    path = at
-    while path.parent != path and (top := toplevel(path.parent)) is not None:
-        dirs = git(top, "rev-parse", "--path-format=absolute",
-                   "--git-dir", "--git-common-dir").stdout.split()
-        if len(dirs) == 2 and dirs[0] != dirs[1]:
-            outermost = top
-        path = top
-    if outermost is None:
-        return f"branch '{branch}' is already checked out at {at}"
-    superdataset = git_worktree_list(outermost)[0].path
-    return (f"branch '{branch}' is checked out in {outermost}, "
-            f"a worktree of the superdataset {superdataset}")
 
 
 def create_nested_worktrees(
@@ -446,7 +417,10 @@ def create_nested_worktrees(
     # An existing worktree is only looked up here, and deleted once every
     # check has passed, so that a refusal leaves it in place.
     existing = existing_worktrees(worktree_root, usable)
-    refusals = [] if discard_unmerged else unmerged_worktrees(existing)
+    refusal = path_refusal(superds_path, worktree_root)
+    refusals = [(".", refusal)] if refusal else []
+    if not refusals and not discard_unmerged:
+        refusals = unmerged_worktrees(existing)
 
     # --follow-parent: the commit must resolve, and each recorded commit must
     # be an object the subdataset actually has -- the realistic failure is
