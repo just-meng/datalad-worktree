@@ -9,8 +9,11 @@ from datalad_worktree.add import create_nested_worktrees
 from datalad_worktree.core import WorktreeResult
 from datalad_worktree.list_cmd import (
     DETACHED_LABEL,
+    SUBDATASET_SECTION,
+    extra_worktrees,
     group_by_branch,
     list_nested_worktrees,
+    listing,
 )
 
 
@@ -43,6 +46,34 @@ class TestListNestedWorktrees:
         _create_worktrees(superds, "list-test", "feat/list")
 
         assert _worktree_counts(superds) == dict.fromkeys(DATASETS, 2)
+
+    def test_subdataset_worktrees_listed_apart(self, superds: dict):
+        """
+        #51: a worktree made from a subdataset is listed after the
+        superdataset's hierarchy, in a section of its own -- also when the
+        superdataset has no worktree, whose checkout then still heads the list.
+        The main group is only that checkout: the subdatasets' own checkouts
+        don't join it because some worktree was made from them.
+        """
+        reports = list(create_nested_worktrees(
+            superds_path=superds["super"] / "sub-01",
+            worktree_path=superds["wt_location"] / "sub-wt",
+            branch="feat/sub",
+        ))
+        assert not [r for r in reports if r.result == WorktreeResult.FAILED]
+
+        entries = (
+            (ds, wt.path, wt.branch or DETACHED_LABEL, is_main)
+            for ds, wt, is_main in extra_worktrees(list_nested_worktrees(superds["super"]))
+        )
+        lines = [(kind, text.split()[0]) for kind, text, _ in listing(entries)]
+
+        assert lines == [
+            ("heading", "master"), ("entry", "."),
+            ("section", SUBDATASET_SECTION.split()[0]),
+            ("heading", "feat/sub"), ("entry", "sub-01"),
+            ("entry", "sub-01/derivatives"),
+        ]
 
     def test_prunes_externally_deleted_worktree(self, superds: dict):
         """A worktree directory removed outside the tool (e.g. `rm -rf`
@@ -79,7 +110,7 @@ class TestGroupByBranch:
         ]
 
     def test_detached_subdataset_joins_its_hierarchy(self):
-        _main, branch_groups, _super = group_by_branch(self._entries())
+        _main, branch_groups, _sub, _super = group_by_branch(self._entries())
 
         assert DETACHED_LABEL not in branch_groups
         assert sorted(branch_groups) == ["runs"]
@@ -87,8 +118,7 @@ class TestGroupByBranch:
             in branch_groups["runs"]
 
     def test_main_group_keeps_the_main_checkout(self):
-        main_group, _groups, super_branch = group_by_branch(self._entries())
+        main_group, _groups, _sub, super_branch = group_by_branch(self._entries())
 
         assert super_branch == "master"
         assert [p for p, _, _ in main_group] == [".", "code"]
-
