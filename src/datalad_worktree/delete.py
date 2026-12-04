@@ -307,7 +307,7 @@ def delete_nested_worktrees(
     for t in targets:
         # Deleting can take minutes (a large untracked tree, a busy disk);
         # without this the terminal shows nothing until it's done.
-        yield t.report(WorktreeResult.STARTING)
+        yield t.report(WorktreeResult.STARTING, "deleting")
         err = _git_worktree_remove(t.repo_path, t.worktree_path)
         if err:
             yield t.report(WorktreeResult.FAILED, err)

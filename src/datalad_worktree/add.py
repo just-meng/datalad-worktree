@@ -477,7 +477,7 @@ def create_nested_worktrees(
             yield report(ds.rel_path, WorktreeResult.SKIPPED_DRY_RUN, "would create")
             continue
 
-        yield report(ds.rel_path, WorktreeResult.STARTING)
+        yield report(ds.rel_path, WorktreeResult.STARTING, "creating")
         _prepare_destination(dest)
         result, message = _git_worktree_add(
             repo_path=ds.abs_path,

@@ -57,12 +57,12 @@ class TestDeleteByPath:
             target=str(wt_path),
         ))
 
-        steps = [(r.result, r.dataset_path) for r in reports]
-        deletions = [i for i, (result, _) in enumerate(steps)
+        steps = [(r.result, r.dataset_path, r.message) for r in reports]
+        deletions = [i for i, (result, _, _) in enumerate(steps)
                      if result == WorktreeResult.DELETED]
         assert len(deletions) == 4
         for i in deletions:
-            assert steps[i - 1] == (WorktreeResult.STARTING, steps[i][1])
+            assert steps[i - 1] == (WorktreeResult.STARTING, steps[i][1], "deleting")
 
 
 class TestWhatDeleteDiscards:

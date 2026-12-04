@@ -89,12 +89,17 @@ def describe(report: WorktreeReport) -> tuple[str, str, str, str]:
     return verb, colour, text, note
 
 
+def progress(report: WorktreeReport) -> str:
+    """The progress line for a STARTING report, for both front-ends."""
+    return f"  ...  {report.message} {report.dataset_path}"
+
+
 def _render_report(report: WorktreeReport) -> None:
     """Render a single worktree report to stdout, or a failure to stderr."""
     is_tty = sys.stdout.isatty()
     if report.result == WorktreeResult.STARTING:
         if is_tty:  # an overwritable progress line, and nothing at all otherwise
-            print(f"{C.DIM}  ...  {report.dataset_path}{C.NC}", end="\r", flush=True)
+            print(f"{C.DIM}{progress(report)}{C.NC}", end="\r", flush=True)
         return
 
     if is_tty:
