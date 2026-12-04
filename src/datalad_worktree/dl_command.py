@@ -359,6 +359,7 @@ try:
         ):
             from datalad.distribution.dataset import require_dataset
 
+            from datalad_worktree.core import WorktreeResult
             from datalad_worktree.delete import delete_nested_worktrees
 
             ds = require_dataset(
@@ -374,6 +375,9 @@ try:
                 force=force,
                 dry_run=dry_run,
             ):
+                if report.result == WorktreeResult.STARTING:
+                    ui.message(f"  ...  {report.dataset_path}")
+                    continue
                 yield get_status_dict(
                     action="worktree-delete",
                     ds=ds,
