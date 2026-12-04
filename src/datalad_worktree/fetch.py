@@ -52,6 +52,7 @@ See https://github.com/just-meng/datalad-worktree/issues/21
 from __future__ import annotations
 
 import logging
+import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -232,6 +233,31 @@ def fast_forward_state(main: Path, worktree: Path) -> tuple[str, str]:
         return "behind", branch
 
     return "diverged", branch
+
+
+def _merge_by_fast_forward(main: Path, branch: str) -> subprocess.CompletedProcess:
+    """
+    Merge ``branch`` into ``main``'s HEAD by building the merge commit in
+    memory and fast-forwarding to it.
+
+    ``git merge`` saves local changes with ``git stash create`` before any
+    real merge, and dies with "stash failed" when that child fails -- which
+    it does silently when its own index refresh settles a file the merge's
+    refresh didn't. Our mtime copy leaves exactly such stat-dirty files in
+    the main checkout, and under parallel jobs the merge failed this way in
+    2 of about 90 test runs. A fast-forward never stashes, and it refuses
+    local changes in the paths it rewrites just as the merge did.
+    ``merge-tree`` is the same "ort" merge, which the pre-flight has already
+    called clean.
+    """
+    tree = git(main, "merge-tree", "--write-tree", "HEAD", branch)
+    if tree.returncode != 0:
+        return tree
+    commit = git(main, "commit-tree", tree.stdout.split()[0], "-p", "HEAD", "-p", branch,
+                 "-m", f"{MERGE_COMMIT_PREFIX} Merge worktree branch '{branch}'")
+    if commit.returncode != 0:
+        return commit
+    return git(main, "merge", "--ff-only", commit.stdout.strip())
 
 
 def merge_prediction(main: Path, branch: str) -> tuple[str, set[str]]:
@@ -455,11 +481,7 @@ def fetch_nested_worktrees(
         else:
             # Divergence that merge-tree called clean. Pre-flight already
             # refused anything it predicted would conflict.
-            merged = git(
-                pair.main, "merge", "--no-edit",
-                "-m", f"{MERGE_COMMIT_PREFIX} Merge worktree branch '{branch}'",
-                branch,
-            )
+            merged = _merge_by_fast_forward(pair.main, branch)
 
         if merged.returncode != 0:
             # Pre-flight cleared this, so the state changed underneath us.
