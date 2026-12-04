@@ -224,9 +224,25 @@ class TestCleanDivergenceIsMerged:
     both sides have superdataset commits. When those commits moved *different*
     paths the merge is trivial, and `git merge-tree` says so before anything
     is touched.
+
+    The merge must not depend on `git stash create`, which `git merge` runs
+    before a real merge and which fails silently now and then under parallel
+    jobs, killing the merge with "stash failed". Here it always fails.
     """
 
-    def test_diverged_superdataset_is_merged_keeping_both_sides(self, shipping_ds: dict):
+    def test_diverged_superdataset_is_merged_keeping_both_sides(
+        self, shipping_ds: dict, tmp_path: Path, monkeypatch,
+    ):
+        real = _git(shipping_ds["main"], "--exec-path").stdout.strip()
+        wrapper = tmp_path / "exec-path" / "git"
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            '[ "$1 $2" = "stash create" ] && exit 1\n'
+            f'GIT_EXEC_PATH={real} exec {real}/git "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("GIT_EXEC_PATH", str(wrapper.parent))
         _run_in_worktree(shipping_ds, identical=False)
         main = shipping_ds["main"]
         (main / "notes.md").write_text("carried on working\n")
@@ -244,6 +260,9 @@ class TestCleanDivergenceIsMerged:
         assert (main / OUTPUT_FILE).read_bytes() == b"\x89PNG" + b"v2" * 50
         assert (main / "notes.md").read_text() == "carried on working\n"
         assert not _looks_stale(main)
+        assert len(_git(main, "log", "-1", "--format=%P").stdout.split()) == 2
+        assert _git(main, "log", "-1", "--format=%s").stdout.startswith(
+            "[DATALAD WORKTREE] Merge worktree branch")
         # what a superdataset merge can silently get wrong
         gitlink = _git(main, "rev-parse", "HEAD:derived").stdout.strip()
         assert gitlink == _head(main / "derived")
