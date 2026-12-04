@@ -55,14 +55,20 @@ def extra_worktrees(
     ``(dataset_path, worktree, is_main)`` for each dataset with worktrees.
 
     A dataset whose only working tree is its own checkout is left out, so a
-    hierarchy without worktrees lists nothing.
+    hierarchy without worktrees lists nothing. The superdataset's checkout is
+    the exception once anything is listed: it is the root the main group is
+    found by, and without it the subdatasets' own checkouts were taken for
+    worktrees made from them.
     """
+    found = []
     for ds_wt in results:
         worktrees = [w for w in ds_wt.worktrees if not w.bare]
-        if len(worktrees) <= 1:
-            continue
         for wt in worktrees:
-            yield ds_wt.dataset_path, wt, wt.path.resolve() == ds_wt.source.resolve()
+            is_main = wt.path.resolve() == ds_wt.source.resolve()
+            if len(worktrees) > 1 or (ds_wt.dataset_path == "." and is_main):
+                found.append((ds_wt.dataset_path, wt, is_main))
+    if any(not is_main for _, _, is_main in found):
+        yield from found
 
 
 # Stand-in branch name for a worktree with no branch checked out.
@@ -76,7 +82,7 @@ BranchGroups = dict[str, list[tuple[str, Path, str]]]
 
 def group_by_branch(
     entries: Iterable[WorktreeEntry],
-) -> tuple[MainGroup, BranchGroups, str | None]:
+) -> tuple[MainGroup, BranchGroups, BranchGroups, str | None]:
     """
     Group worktree entries by the hierarchy each one sits in.
 
@@ -89,9 +95,15 @@ def group_by_branch(
     superdataset's. Listing it in a separate ``(detached)`` section instead
     split one hierarchy across two places.
 
+    A worktree under none of the superdataset's worktrees was made from a
+    subdataset (or by hand). Listing it under its own branch, like the
+    superdataset's hierarchies, made it look like one of them (#51), so it
+    is kept apart.
+
     Returns each dataset's main worktree, the extra worktrees grouped by the
-    branch of the superdataset worktree they belong to, and the
-    superdataset's own branch (or None if it has no worktree).
+    branch of the superdataset worktree they belong to, the worktrees made
+    from subdatasets grouped by their own branch, and the superdataset's own
+    branch (or None if it has no worktree).
     """
     collected = list(entries)
 
@@ -119,27 +131,27 @@ def group_by_branch(
 
     main_group: MainGroup = []
     branch_groups: BranchGroups = defaultdict(list)
+    subdataset_groups: BranchGroups = defaultdict(list)
     for dataset_path, worktree_path, branch, _is_main in collected:
         root = root_of(worktree_path)
-        if root is not None and root == main_root:
-            main_group.append((dataset_path, worktree_path, branch))
+        entry = (dataset_path, worktree_path, branch)
+        if root is None:
+            subdataset_groups[branch].append(entry)
+        elif root == main_root:
+            main_group.append(entry)
         else:
-            # A worktree under no known superdataset root -- someone made it
-            # by hand -- has no hierarchy to join, so it keeps its own branch
-            # as its heading.
-            heading = roots[root] if root is not None else branch
-            branch_groups[heading].append((dataset_path, worktree_path, branch))
+            branch_groups[roots[root]].append(entry)
 
-    return main_group, branch_groups, super_branch
+    return main_group, branch_groups, subdataset_groups, super_branch
 
 
 def branch_order(branch_groups: BranchGroups) -> list[str]:
     """
     Section order for ``list``: named branches alphabetically, detached last.
 
-    A ``(detached)`` heading only survives grouping when a worktree sits under
-    no known superdataset root, so it is rare -- but sorting the headings
-    directly would put it first, since "(" precedes any letter.
+    A ``(detached)`` heading only occurs among the worktrees made from
+    subdatasets, so it is rare -- but sorting the headings directly would put
+    it first, since "(" precedes any letter.
     """
     named = sorted(b for b in branch_groups if b != DETACHED_LABEL)
     return named + ([DETACHED_LABEL] if DETACHED_LABEL in branch_groups else [])
@@ -157,31 +169,47 @@ def annotation(branch: str, group_branch: str | None) -> str:
     return f" {branch}" if branch.startswith("(") else f" ({branch})"
 
 
-def column_width(main_group: MainGroup, branch_groups: BranchGroups) -> int:
+def column_width(main_group: MainGroup, *branch_groups: BranchGroups) -> int:
     """Column width to align the dataset-path label in ``list`` output."""
     paths = [p for p, _, _ in main_group] + [
-        p for entries in branch_groups.values() for p, _, _ in entries
+        p for groups in branch_groups for entries in groups.values()
+        for p, _, _ in entries
     ]
     return max(len(p) for p in paths) + 2 if paths else 20
 
 
-def listing(entries: Iterable[WorktreeEntry]) -> list[tuple[bool, str, str]]:
-    """
-    The lines ``list`` prints, as ``(is_heading, text, note)``, for both front-ends.
+# Title of the section listing worktrees made from subdatasets.
+SUBDATASET_SECTION = "made from subdatasets"
 
-    The main checkout's group comes first, then one per branch. The note
-    marks a dataset whose branch differs from its group's, and is shown dimmed.
+
+def listing(entries: Iterable[WorktreeEntry]) -> list[tuple[str, str, str]]:
     """
-    main_group, branch_groups, super_branch = group_by_branch(entries)
-    width = column_width(main_group, branch_groups)
+    The lines ``list`` prints, as ``(kind, text, note)``, for both front-ends.
+
+    ``kind`` is "heading" (a branch), "entry" (a worktree) or "section"
+    (the title before the worktrees made from subdatasets). The main
+    checkout's group comes first, then one per branch, then that section.
+    The note marks a dataset whose branch differs from its group's, and is
+    shown dimmed.
+    """
+    main_group, branch_groups, subdataset_groups, super_branch = group_by_branch(entries)
+    width = column_width(main_group, branch_groups, subdataset_groups)
     groups = [(super_branch or "(unknown)", super_branch, main_group)] if main_group else []
     groups += [(b, b, branch_groups[b]) for b in branch_order(branch_groups)]
 
-    lines: list[tuple[bool, str, str]] = []
-    for heading, group_branch, members in groups:
-        lines.append((True, heading, ""))
-        lines += [
-            (False, f"  {ds_path:<{width}}{wt_path}", annotation(branch, group_branch))
+    lines: list[tuple[str, str, str]] = []
+
+    def add(heading: str, group_branch: str | None, members) -> None:
+        lines.append(("heading", heading, ""))
+        lines.extend(
+            ("entry", f"  {ds_path:<{width}}{wt_path}", annotation(branch, group_branch))
             for ds_path, wt_path, branch in members
-        ]
+        )
+
+    for group in groups:
+        add(*group)
+    if subdataset_groups:
+        lines.append(("section", SUBDATASET_SECTION, ""))
+        for b in branch_order(subdataset_groups):
+            add(b, b, subdataset_groups[b])
     return lines

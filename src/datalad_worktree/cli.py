@@ -375,8 +375,10 @@ def _cmd_list(args) -> int:
         (ds_path, wt.path, wt.branch or DETACHED_LABEL, is_main)
         for ds_path, wt, is_main in extra_worktrees(results)
     )
-    for is_heading, text, note in listing(entries):
-        if is_heading:
+    for kind, text, note in listing(entries):
+        if kind == "section":
+            print(f"\n{C.DIM}{text}{C.NC}")
+        elif kind == "heading":
             print(f"{C.GREEN}{text}{C.NC}")
         else:
             print(text + (f"{C.DIM}{note}{C.NC}" if note else ""))

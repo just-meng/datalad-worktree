@@ -247,8 +247,10 @@ try:
                 for res in results
                 if res.get("action") == "worktree-list"
             )
-            for is_heading, text, note in listing(entries):
-                if is_heading:
+            for kind, text, note in listing(entries):
+                if kind == "section":
+                    ui.message("\n" + ac.color_word(text, ac.WHITE))
+                elif kind == "heading":
                     ui.message(ac.color_word(text, ac.GREEN))
                 else:
                     ui.message(text + (ac.color_word(note, ac.WHITE) if note else ""))

@@ -6,6 +6,7 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ### Changed
 
+- `list` shows worktrees made from a subdataset last, under "made from subdatasets". They were listed like the superdataset's own hierarchies, under their branch (#51).
 - `delete`, and `add` when it replaces a worktree, show a progress line while each worktree is being deleted, as `add` already did while creating one. Progress lines name the step: `... creating code`, `... deleting code`. Deleting can take minutes, and the terminal stayed silent until it finished.
 
 ## 0.5.0 (2026-12-03)
