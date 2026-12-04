@@ -14,13 +14,13 @@ from datalad_worktree.container import configure_dataset
 from datalad_worktree.core import (
     WorktreeReport,
     WorktreeResult,
+    branch_refusal,
     commits_ahead,
     git,
     git_branch_checked_out_at,
     git_branch_exists,
     git_current_branch,
     git_worktree_list,
-    branch_refusal,
     is_git_repo,
     path_refusal,
     validate_superds,
@@ -306,7 +306,6 @@ def _preflight_check(
             continue
         errors.append((ds.rel_path, branch_refusal(branch, at)))
     return errors
-
 
 
 def create_nested_worktrees(

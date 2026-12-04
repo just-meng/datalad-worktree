@@ -233,7 +233,7 @@ def path_refusal(dataset: Path, path: Path) -> str | None:
     """
     path = path.resolve()
     entries = git_worktree_list(dataset)
-    if entries and path == entries[0].path.resolve():
+    if path == entries[0].path.resolve():
         return f"{path} is this dataset's main checkout"
     if not path.exists():
         return None
