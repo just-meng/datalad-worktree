@@ -67,10 +67,11 @@ def extra_worktrees(
         (ds_wt.dataset_path, wt, wt.path.resolve() == ds_wt.source.resolve())
         for ds_wt in results for wt in ds_wt.worktrees if not wt.bare
     ]
-    worktrees = [entry for entry in found if not entry[2]]
-    if worktrees:
-        yield from (entry for entry in found if entry[0] == "." and entry[2])
-        yield from worktrees
+    if all(is_main for _, _, is_main in found):
+        return
+    for dataset_path, wt, is_main in found:
+        if not is_main or dataset_path == ".":
+            yield dataset_path, wt, is_main
 
 
 # Stand-in branch name for a worktree with no branch checked out.

@@ -114,35 +114,36 @@ def test_add(layout: dict, run_in, branch, dest, refused):
         assert _branch_of(target) == branch
 
 
-@pytest.mark.parametrize(("run_in", "target", "refused"), [
-    pytest.param(".", "top", None, id="15-own-by-path"),
-    pytest.param(".", "super", None, id="16-own-by-branch"),
-    pytest.param(".", "top/sub-01", {".": NOT_OURS}, id="17-part-of-own"),
-    pytest.param(".", "sub", {".": NOT_OURS}, id="18-subdataset-worktree-by-path"),
-    pytest.param(".", "branch:sub", {"sub-01": AT_SUB, "sub-01/derivatives": IN_SUB},
+# Which worktree each branch is checked out in, before anything is deleted.
+WORKTREE_OF = {"super": "top", "sub": "sub"}
+
+
+@pytest.mark.parametrize(("run_in", "by", "target", "refused"), [
+    pytest.param(".", "path", "top", None, id="15-own-by-path"),
+    pytest.param(".", "branch", "super", None, id="16-own-by-branch"),
+    pytest.param(".", "path", "top/sub-01", {".": NOT_OURS}, id="17-part-of-own"),
+    pytest.param(".", "path", "sub", {".": NOT_OURS}, id="18-subdataset-worktree-by-path"),
+    pytest.param(".", "branch", "sub", {"sub-01": AT_SUB, "sub-01/derivatives": IN_SUB},
                  id="19-subdataset-worktree-by-branch"),
-    pytest.param(".", "S", {".": MAIN}, id="20-main-checkout"),
-    pytest.param(".", "plain", {".": NOT_OURS}, id="21-plain-directory"),
-    pytest.param("sub-01", "sub", None, id="22-own-by-path"),
-    pytest.param("sub-01", "branch:sub", None, id="23-own-by-branch"),
-    pytest.param("sub-01", "top/sub-01", {".": PART_OF},
+    pytest.param(".", "path", "S", {".": MAIN}, id="20-main-checkout"),
+    pytest.param(".", "path", "plain", {".": NOT_OURS}, id="21-plain-directory"),
+    pytest.param("sub-01", "path", "sub", None, id="22-own-by-path"),
+    pytest.param("sub-01", "branch", "sub", None, id="23-own-by-branch"),
+    pytest.param("sub-01", "path", "top/sub-01", {".": PART_OF},
                  id="24-part-of-superdataset-worktree"),
-    pytest.param("sub-01", "super", {".": IN_TOP, "derivatives": IN_TOP},
+    pytest.param("sub-01", "branch", "super", {".": IN_TOP, "derivatives": IN_TOP},
                  id="25-branch-in-superdataset-worktree"),
 ])
-def test_delete(layout: dict, run_in, target, refused):
-    # A bare name is a path under the worktree location, except 'super',
-    # which is a branch; 'branch:' marks a branch that is also a path's name.
-    branch = target.removeprefix("branch:")
-    if target.startswith("branch:") or target == "super":
-        name, gone = branch, layout["top" if branch == "super" else "sub"]
-    else:
+def test_delete(layout: dict, run_in, by, target, refused):
+    if by == "path":
         name = gone = _path(layout, target)
+    else:
+        name, gone = target, layout[WORKTREE_OF[target]]
 
     reports = list(delete_nested_worktrees(
         superds_path=layout["super"] / run_in, target=str(name), force=True,
     ))
 
-    _check(layout, reports, refused, {"branch": branch, "target": gone})
+    _check(layout, reports, refused, {"branch": target, "target": gone})
     if not refused:
         assert not gone.exists()
