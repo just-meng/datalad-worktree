@@ -4,6 +4,10 @@ User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/c
 
 ## Unreleased
 
+### Added
+
+- `delete --exec` deletes every worktree `exec` left behind, such as a failed job's, and skips a running job's. Deleting them meant one `delete` per worktree, and nothing told a running job's worktree from a leftover.
+
 ### Fixed
 
 - `exec` deletes its worktree when it's sent SIGTERM, as Snakemake sends it to every running job when a run is cancelled. Each cancelled job left its worktree behind in `<git-dir>/worktree-exec/`. A worktree whose command had committed something is still kept.

@@ -123,7 +123,7 @@ Runs one command in a throwaway worktree and brings its results home, so that se
 - Creates nested worktrees on a new branch `exec-<id>` in `<git-dir>/worktree-exec/`, runs the command at their root, fetches its commits and deletes the worktrees.
 - The worktree is checked out from HEAD. Uncommitted changes in the main checkout don't reach the command.
 - Only creating, fetching and deleting are serialized, by a lock in the git dir. The command runs in parallel with other `exec`s.
-- If the command fails, or its results can't be fetched, the worktree is kept and its path logged. `worktree delete <path>` removes it.
+- If the command fails, or its results can't be fetched, the worktree is kept and its path logged. `worktree delete <path>` removes it, `worktree delete --exec` all of them.
 - Sent SIGTERM, as Snakemake sends it when a run is cancelled, `exec` passes it on to the command, waits for it to stop and deletes the worktree. It keeps the worktree if the command had committed something, and exits 143 either way.
 - Exits with the command's exit code, or 1 if a worktree step failed. Reports go to stderr, so stdout is the command's own.
 - For Snakemake, use [snakemake-executor-plugin-worktree](https://github.com/just-meng/snakemake-executor-plugin-worktree) rather than `exec` in the rules. Snakemake deletes a rule's stale outputs in the directory its job runs in. With `exec` inside a rule that's the main checkout, and the job's worktree, checked out from HEAD, still has the old outputs.
@@ -132,8 +132,10 @@ Runs one command in a throwaway worktree and brings its results home, so that se
 
 ```
 worktree delete <target> [options]
+worktree delete --exec [options]
 
   <target>                  worktree path or branch name
+  --exec                    every worktree `exec` left behind instead
 
   -n, --dry-run             show what would be deleted, refusals included
   --keep-branch             keep the branch, and with it any commits the
@@ -149,6 +151,7 @@ Deletes the worktree in every dataset, deepest first. It does not ask for confir
 - Before deleting anything, `delete` checks every worktree. Unless `-f`, it refuses and deletes nothing if any worktree has commits the main checkout lacks. With `--keep-branch` these are kept on the branch, so only a worktree with a detached HEAD is refused for them.
 - It refuses, even with `-f`, a target that is not a worktree this dataset may delete. See [What `add` and `delete` may touch](#what-add-and-delete-may-touch).
 - `-n` runs the same checks and stops, so it never promises a deletion the real run refuses.
+- `--exec` deletes every worktree `exec` left behind: a failed job's, or one killed before it could clean up. Each is deleted as `delete <path>` would delete it, so a job's commits need `-f`. A running job's worktree is skipped: each job holds a lock on its worktree for as long as it runs, and the kernel releases it however the job ends. A job started by `exec` before 0.7.0 holds no such lock, so let those finish first.
 
 ## What `add` and `delete` may touch
 

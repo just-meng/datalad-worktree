@@ -27,7 +27,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from datalad_worktree.add import create_nested_worktrees
-from datalad_worktree.core import WorktreeReport, WorktreeResult, git
+from datalad_worktree.core import (
+    WorktreeReport,
+    WorktreeResult,
+    git,
+    git_worktree_list,
+)
 from datalad_worktree.delete import delete_nested_worktrees
 from datalad_worktree.fetch import fetch_nested_worktrees
 
@@ -35,10 +40,35 @@ logger = logging.getLogger(__name__)
 
 
 @contextmanager
-def _locked(git_dir: Path) -> Iterator[None]:
-    with open(git_dir / "worktree-exec.lock", "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
+def _locked(lock: Path, wait: bool = True) -> Iterator[bool]:
+    """Hold ``lock``; without ``wait``, yield False if someone else holds it."""
+    with open(lock, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        except BlockingIOError:
+            yield False
+            return
+        yield True
+
+
+def _shared_lock(git_dir: Path) -> Path:
+    """Serializes the steps that touch the shared checkout."""
+    return git_dir / "worktree-exec.lock"
+
+
+def _job_lock(worktree: Path) -> Path:
+    """
+    Held by a job for as long as it runs, so delete_exec_worktrees leaves its
+    worktree alone. The kernel releases it however the job ends.
+    """
+    return worktree.with_name(f"{worktree.name}.lock")
+
+
+def _git_dir(superds: Path) -> Path:
+    common_dir = git(superds, "rev-parse", "--path-format=absolute",
+                     "--git-common-dir")
+    common_dir.check_returncode()
+    return Path(common_dir.stdout.strip())
 
 
 def _run(command: list[str], cwd: Path) -> tuple[int, bool]:
@@ -86,13 +116,21 @@ def exec_in_worktree(
     Returns the command's exit code, 143 when terminated, or 1 when a
     worktree step failed.
     """
-    common_dir = git(superds, "rev-parse", "--path-format=absolute",
-                     "--git-common-dir")
-    common_dir.check_returncode()
-    git_dir = Path(common_dir.stdout.strip())
+    git_dir = _git_dir(superds)
     branch = f"exec-{uuid.uuid4().hex[:8]}"
     worktree = git_dir / "worktree-exec" / branch
+    worktree.parent.mkdir(exist_ok=True)
+    with _locked(_job_lock(worktree)):
+        code = _job(superds, _shared_lock(git_dir), worktree, command, on_report)
+    if not worktree.exists():
+        _job_lock(worktree).unlink()
+    return code
 
+
+def _job(
+    superds: Path, shared_lock: Path, worktree: Path, command: list[str],
+    on_report: Callable[[WorktreeReport], None],
+) -> int:
     def succeeded(reports: Iterator[WorktreeReport]) -> bool:
         ok = True
         for report in reports:
@@ -100,8 +138,8 @@ def exec_in_worktree(
             ok &= report.result != WorktreeResult.FAILED
         return ok
 
-    with _locked(git_dir):
-        if not succeeded(create_nested_worktrees(superds, worktree, branch)):
+    with _locked(shared_lock):
+        if not succeeded(create_nested_worktrees(superds, worktree, worktree.name)):
             return 1
 
     code, terminated = _run(command, worktree)
@@ -110,13 +148,47 @@ def exec_in_worktree(
         # command's partial outputs are worthless, so the worktree goes, but
         # not commits the command made: delete refuses those, as it would
         # for anyone.
-        with _locked(git_dir):
+        with _locked(shared_lock):
             if succeeded(delete_nested_worktrees(superds, str(worktree))):
                 return code
     elif code == 0:
-        with _locked(git_dir):
+        with _locked(shared_lock):
             if succeeded(fetch_nested_worktrees(superds, worktree)):
                 return 0 if succeeded(delete_nested_worktrees(superds, str(worktree))) else 1
         code = 1
     logger.warning("worktree kept for inspection: %s", worktree)
     return code
+
+
+def delete_exec_worktrees(
+    superds: Path, delete_branch: bool = True, force: bool = False,
+    dry_run: bool = False,
+) -> Iterator[WorktreeReport]:
+    """
+    Delete the worktrees ``exec`` left behind in ``superds``: those of
+    cancelled jobs, of failed ones, and of any that were killed outright.
+
+    A running job's worktree is skipped. Each is deleted as ``delete <path>``
+    deletes it, so one whose job committed something the main checkout
+    lacks is refused unless ``force``.
+    """
+    git_dir = _git_dir(superds)
+    exec_dir = (git_dir / "worktree-exec").resolve()
+    # No job creates, fetches or deletes a worktree meanwhile.
+    with _locked(_shared_lock(git_dir)):
+        for entry in git_worktree_list(superds):
+            if entry.path.resolve().parent != exec_dir:
+                continue
+            with _locked(_job_lock(entry.path), wait=False) as free:
+                if not free:
+                    yield WorktreeReport(
+                        dataset_path=".", source=superds, destination=entry.path,
+                        result=WorktreeResult.SKIPPED_IN_USE,
+                        branch=entry.branch or "", message="its job is running",
+                    )
+                    continue
+                yield from delete_nested_worktrees(
+                    superds, str(entry.path), delete_branch, force, dry_run,
+                )
+            if not entry.path.exists():
+                _job_lock(entry.path).unlink()

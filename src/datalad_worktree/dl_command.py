@@ -310,6 +310,9 @@ try:
 
             # Delete the worktrees but keep the branch
             datalad worktree-delete --keep-branch feature/x
+
+            # Delete the worktrees worktree-exec left behind
+            datalad worktree-delete --exec
         """
 
         custom_result_renderer = staticmethod(_render)
@@ -321,8 +324,17 @@ try:
         _params_ = dict(
             target=Parameter(
                 args=("target",),
+                nargs="?",
                 doc="Worktree path or branch name to delete",
-                constraints=EnsureStr(),
+                constraints=EnsureStr() | EnsureNone(),
+            ),
+            exec_worktrees=Parameter(
+                args=("--exec",),
+                dest="exec_worktrees",
+                doc="Delete instead every worktree worktree-exec left "
+                    "behind, except a running job's",
+                action="store_true",
+                default=False,
             ),
             dataset=Parameter(
                 args=("-d", "--dataset"),
@@ -354,8 +366,9 @@ try:
         @staticmethod
         @eval_results
         def __call__(
-            target,
+            target=None,
             dataset=None,
+            exec_worktrees=False,
             keep_branch=False,
             force=False,
             dry_run=False,
@@ -365,20 +378,23 @@ try:
             from datalad_worktree.cli import progress
             from datalad_worktree.core import WorktreeResult
             from datalad_worktree.delete import delete_nested_worktrees
+            from datalad_worktree.exec_cmd import delete_exec_worktrees
 
+            if (target is None) != exec_worktrees:
+                raise ValueError("give either a target or --exec")
             ds = require_dataset(
                 dataset,
                 check_installed=True,
                 purpose="delete nested worktrees",
             )
 
-            for report in delete_nested_worktrees(
-                superds_path=Path(ds.path),
-                target=target,
-                delete_branch=not keep_branch,
-                force=force,
-                dry_run=dry_run,
-            ):
+            options = dict(delete_branch=not keep_branch, force=force,
+                           dry_run=dry_run)
+            reports = (
+                delete_exec_worktrees(Path(ds.path), **options) if exec_worktrees
+                else delete_nested_worktrees(Path(ds.path), target, **options)
+            )
+            for report in reports:
                 if report.result == WorktreeResult.STARTING:
                     ui.message(progress(report))
                     continue

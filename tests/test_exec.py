@@ -158,3 +158,48 @@ def test_terminated_job_deletes_its_worktree(
     assert len(_exec_worktrees(main)) == committed, output
     assert bool(_git(main, "branch", "--list", "exec-*")) == committed
     assert _git(main, "rev-parse", "HEAD") == head_before
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["plain", "force"])
+def test_delete_exec_deletes_what_exec_left_behind(
+    superds: dict, tmp_path: Path, force: bool,
+):
+    """
+    `delete --exec` deletes the worktrees of failed or killed jobs, leaves a
+    running job's alone, and, like `delete`, deletes one whose job committed
+    something only with -f. Worktrees not made by exec aren't its business.
+    """
+    main = superds["super"]
+    assert main_cli(["exec", "-d", str(main), "--", "sh", "-c", "exit 3"]) == 3
+    assert main_cli(["exec", "-d", str(main), "--", "sh", "-c",
+                     "git commit -q --allow-empty -m partial; exit 3"]) == 3
+    committed, failed = sorted(
+        _exec_worktrees(main),
+        key=lambda p: _git(p, "log", "-1", "--format=%s") != "partial\n")
+    other = superds["wt_location"] / "other"
+    assert main_cli(["add", "-d", str(main), "other", str(other)]) == 0
+    started = tmp_path / "started"
+    running = subprocess.Popen(
+        [sys.executable, "-m", "datalad_worktree", "exec", "--",
+         "sh", "-c", f"touch {started}; exec sleep 60"],
+        cwd=main, start_new_session=True,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(600):
+            if started.exists():
+                break
+            time.sleep(0.1)
+        busy = next(p for p in _exec_worktrees(main)
+                    if p not in (failed, committed, other))
+
+        rc = main_cli(["delete", "--exec", "-d", str(main)] + ["-f"] * force)
+
+        assert running.poll() is None
+        kept = [committed, other, busy] if not force else [other, busy]
+        assert sorted(_exec_worktrees(main)) == sorted(kept)
+        assert rc == (0 if force else 1)
+        assert not failed.with_name(f"{failed.name}.lock").exists()
+    finally:
+        os.killpg(running.pid, signal.SIGTERM)
+        running.wait()
