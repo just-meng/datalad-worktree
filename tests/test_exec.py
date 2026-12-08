@@ -31,6 +31,12 @@ def _exec_worktrees(superds: Path) -> list[Path]:
     return paths[1:]
 
 
+def _kept(superds: Path) -> list[Path]:
+    """Worktrees exec kept for inspection: marked, and out of the pool."""
+    return [p for p in _exec_worktrees(superds)
+            if p.with_name(f"{p.name}.failed").exists()]
+
+
 def _run(script: str) -> list[str]:
     return ["datalad", "run", "--explicit", "-o", "out.dat", script]
 
@@ -48,8 +54,8 @@ def test_exec_outcome(
 ):
     """
     A successful command's commits arrive in the main checkout and its
-    worktree is deleted. Otherwise the main checkout is untouched and the
-    worktree is kept, inside the git dir. The exit code is the command's
+    worktree returns to the pool. Otherwise the main checkout is untouched
+    and the worktree is kept, inside the git dir, out of the pool. The exit code is the command's
     own, which datalad run passes through, or 1 if its results couldn't be
     fetched.
     """
@@ -66,7 +72,7 @@ def test_exec_outcome(
 
     assert rc == exit_code
     assert (main / "out.dat").read_text() == content
-    left = _exec_worktrees(main)
+    left = _kept(main)
     if kept:
         assert _git(main, "rev-parse", "HEAD") == head_before
         common = Path(_git(main, "rev-parse", "--path-format=absolute",
@@ -103,7 +109,7 @@ def test_parallel_jobs_all_arrive(superds: dict):
     log = _git(main, "log", "--format=%s")
     assert sum(line.startswith("[DATALAD RUNCMD] job") for line in log.splitlines()) == n
     assert _git(main, "status", "--porcelain") == ""
-    assert _exec_worktrees(main) == []
+    assert _kept(main) == []
 
 
 @pytest.mark.parametrize("front_end", ["cli", "datalad"])
@@ -123,13 +129,13 @@ def test_no_command_is_an_error(superds: dict, front_end: str):
 
 @pytest.mark.parametrize("to_group", [True, False], ids=["group", "process"])
 @pytest.mark.parametrize("committed", [False, True], ids=["nothing", "committed"])
-def test_terminated_job_deletes_its_worktree(
+def test_terminated_job_returns_its_worktree(
     superds: dict, tmp_path: Path, to_group: bool, committed: bool,
 ):
     """
     Snakemake cancels a job, on Ctrl-C for one, with SIGTERM to its process
-    group. The worktree is deleted then, unless the command had committed
-    something, which delete refuses to discard. A SIGTERM sent to exec
+    group. The worktree returns to the pool then, unless the command had
+    committed something, which the next job's reset would discard. A SIGTERM sent to exec
     alone is passed on to the command, which would otherwise run on.
     """
     main = superds["super"]
@@ -155,8 +161,7 @@ def test_terminated_job_deletes_its_worktree(
     output = proc.communicate(timeout=30)[0]
 
     assert proc.returncode == 128 + signal.SIGTERM, output
-    assert len(_exec_worktrees(main)) == committed, output
-    assert bool(_git(main, "branch", "--list", "exec-*")) == committed
+    assert len(_kept(main)) == committed, output
     assert _git(main, "rev-parse", "HEAD") == head_before
 
 
@@ -226,3 +231,26 @@ def test_fetch_refreshes_only_what_the_job_wrote(superds: dict):
     assert rc == 0
     assert os.stat(main / "out.dat").st_mtime > old
     assert os.stat(main / "other.dat").st_mtime == old
+
+
+def test_a_pooled_worktree_starts_clean(superds: dict):
+    """
+    The next job reuses the worktree, reset to HEAD: the previous job's
+    untracked files are gone, while ignored ones, a uv environment for one,
+    stay for it.
+    """
+    main = superds["super"]
+    (main / ".gitignore").write_text(".venv/\n")
+    Dataset(str(main)).save(message="ignore", to_git=True, result_renderer="disabled")
+    leave = "mkdir .venv; touch .venv/env leftover; pwd > ../where"
+
+    assert main_cli(["exec", "-d", str(main), "--", "sh", "-c", leave]) == 0
+    check = "ls -A .venv leftover > ../seen 2>&1; pwd >> ../seen; true"
+    assert main_cli(["exec", "-d", str(main), "--", "sh", "-c", check]) == 0
+
+    pool = Path(_git(main, "rev-parse", "--path-format=absolute",
+                     "--git-common-dir").strip()) / "worktree-exec"
+    first = (pool / "where").read_text()
+    seen = (pool / "seen").read_text().splitlines()
+    assert "env" in seen and seen[-1] == first.strip()
+    assert any("leftover" in line and "No such file" in line for line in seen)
