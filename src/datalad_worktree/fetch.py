@@ -401,6 +401,7 @@ def fetch_nested_worktrees(
     worktree_path: Path,
     dry_run: bool = False,
     preserve_mtimes: bool = True,
+    changed_since: int | None = None,
 ) -> Iterator[WorktreeReport]:
     """
     Fast-forward a worktree's commits into the main checkout, mtimes included.
@@ -420,6 +421,9 @@ def fetch_nested_worktrees(
     preserve_mtimes : bool
         Copy mtimes from the worktree afterwards. Without this the update is
         content-correct but leaves results looking stale.
+    changed_since : int, optional
+        Copy only the mtimes of files modified after this time (ns) in
+        the worktree, as ``exec`` does for one checked out without mtimes.
 
     Yields
     ------
@@ -507,4 +511,5 @@ def fetch_nested_worktrees(
                 source=pair.worktree,
                 worktree_path=pair.main,
                 branch=git_current_branch(pair.main),
+                changed_since=changed_since,
             )

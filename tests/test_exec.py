@@ -203,3 +203,26 @@ def test_delete_exec_deletes_what_exec_left_behind(
     finally:
         os.killpg(running.pid, signal.SIGTERM)
         running.wait()
+
+
+def test_fetch_refreshes_only_what_the_job_wrote(superds: dict):
+    """
+    A job that rewrites an output byte-identically makes no commit, so only
+    the mtime it copies back makes the output look fresh in the main
+    checkout. A file the job didn't touch keeps its mtime there: the job's
+    worktree is checked out without mtimes, so copying everything back
+    would make every file look new.
+    """
+    main = superds["super"]
+    for name in ("out.dat", "other.dat"):
+        (main / name).write_text("same\n")
+    Dataset(str(main)).save(message="outputs", to_git=True, result_renderer="disabled")
+    old = 1_000_000_000
+    for name in ("out.dat", "other.dat"):
+        os.utime(main / name, (old, old))
+
+    rc = main_cli(["exec", "-d", str(main), "--", "sh", "-c", "sleep 0.1; echo same > out.dat"])
+
+    assert rc == 0
+    assert os.stat(main / "out.dat").st_mtime > old
+    assert os.stat(main / "other.dat").st_mtime == old

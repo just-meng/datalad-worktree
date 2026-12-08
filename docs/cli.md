@@ -122,6 +122,7 @@ Runs one command in a throwaway worktree and brings its results home, so that se
 
 - Creates nested worktrees on a new branch `exec-<id>` in `<git-dir>/worktree-exec/`, runs the command at their root, fetches its commits and deletes the worktrees.
 - The worktree is checked out from HEAD. Uncommitted changes in the main checkout don't reach the command.
+- The worktree gets no mtimes from the main checkout: everything in it is as new as its checkout. Afterwards, `exec` copies back only the mtimes of the files the command wrote, so a byte-identical output still looks fresh in the main checkout, and nothing else changes there. Snakemake's job process, which the executor plugin runs here, is forced to run its one job and doesn't need them.
 - Only creating, fetching and deleting are serialized, by a lock in the git dir. The command runs in parallel with other `exec`s.
 - If the command fails, or its results can't be fetched, the worktree is kept and its path logged. `worktree delete <path>` removes it, `worktree delete --exec` all of them.
 - Sent SIGTERM, as Snakemake sends it when a run is cancelled, `exec` passes it on to the command, waits for it to stop and deletes the worktree. It keeps the worktree if the command had committed something, and exits 143 either way.

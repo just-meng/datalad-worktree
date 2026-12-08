@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import os
 import signal
 import subprocess
 import uuid
@@ -139,8 +140,17 @@ def _job(
         return ok
 
     with _locked(shared_lock):
-        if not succeeded(create_nested_worktrees(superds, worktree, worktree.name)):
+        # Without mtimes: the job's Snakemake is forced to run its one job,
+        # so nothing in the worktree needs them, and stamping 40k files was
+        # most of the time this lock was held. It also means that everything
+        # newer than this is what the job wrote, so only that is fetched.
+        if not succeeded(create_nested_worktrees(superds, worktree, worktree.name,
+                                                 preserve_mtimes=False)):
             return 1
+    # Read from the filesystem's clock, the one the job's writes are stamped
+    # by: it runs a few ms behind time.time_ns().
+    os.utime(_job_lock(worktree))
+    created = os.stat(_job_lock(worktree)).st_mtime_ns
 
     code, terminated = _run(command, worktree)
     if terminated:
@@ -153,7 +163,8 @@ def _job(
                 return code
     elif code == 0:
         with _locked(shared_lock):
-            if succeeded(fetch_nested_worktrees(superds, worktree)):
+            if succeeded(fetch_nested_worktrees(superds, worktree,
+                                                changed_since=created)):
                 return 0 if succeeded(delete_nested_worktrees(superds, str(worktree))) else 1
         code = 1
     logger.warning("worktree kept for inspection: %s", worktree)
