@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import fcntl
 import logging
+import signal
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator
@@ -40,6 +41,32 @@ def _locked(git_dir: Path) -> Iterator[None]:
         yield
 
 
+def _run(command: list[str], cwd: Path) -> tuple[int, bool]:
+    """
+    Run ``command`` in ``cwd``: its exit code, and whether we were sent
+    SIGTERM while it ran.
+
+    SIGTERM is passed on to the command and waited out, so the worktree is
+    only deleted once nothing runs in it. Snakemake signals the whole
+    process group, so the command has it already; a SIGTERM sent to this
+    process alone reaches it this way.
+    """
+    terminated = False
+    process = subprocess.Popen(command, cwd=cwd)
+
+    def pass_on(signum, frame):
+        nonlocal terminated
+        terminated = True
+        process.send_signal(signum)
+
+    previous = signal.signal(signal.SIGTERM, pass_on)
+    try:
+        process.wait()
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    return (128 + signal.SIGTERM if terminated else process.returncode), terminated
+
+
 def exec_in_worktree(
     superds: Path,
     command: list[str],
@@ -53,9 +80,11 @@ def exec_in_worktree(
     uncommitted changes, which its run record wouldn't describe. It lives in
     the git dir, so it shares a filesystem with the annex and stays out of
     ``git status``. If the command fails, or its commits can't be fetched,
-    the worktree is kept for inspection.
+    the worktree is kept for inspection. Sent SIGTERM, we stop the command
+    and delete the worktree, unless the command committed something.
 
-    Returns the command's exit code, or 1 when a worktree step failed.
+    Returns the command's exit code, 143 when terminated, or 1 when a
+    worktree step failed.
     """
     common_dir = git(superds, "rev-parse", "--path-format=absolute",
                      "--git-common-dir")
@@ -75,8 +104,16 @@ def exec_in_worktree(
         if not succeeded(create_nested_worktrees(superds, worktree, branch)):
             return 1
 
-    code = subprocess.run(command, cwd=worktree).returncode
-    if code == 0:
+    code, terminated = _run(command, worktree)
+    if terminated:
+        # Snakemake cancels a job, on Ctrl-C for one, with SIGTERM. The
+        # command's partial outputs are worthless, so the worktree goes, but
+        # not commits the command made: delete refuses those, as it would
+        # for anyone.
+        with _locked(git_dir):
+            if succeeded(delete_nested_worktrees(superds, str(worktree))):
+                return code
+    elif code == 0:
         with _locked(git_dir):
             if succeeded(fetch_nested_worktrees(superds, worktree)):
                 return 0 if succeeded(delete_nested_worktrees(superds, str(worktree))) else 1

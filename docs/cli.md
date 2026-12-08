@@ -124,6 +124,7 @@ Runs one command in a throwaway worktree and brings its results home, so that se
 - The worktree is checked out from HEAD. Uncommitted changes in the main checkout don't reach the command.
 - Only creating, fetching and deleting are serialized, by a lock in the git dir. The command runs in parallel with other `exec`s.
 - If the command fails, or its results can't be fetched, the worktree is kept and its path logged. `worktree delete <path>` removes it.
+- Sent SIGTERM, as Snakemake sends it when a run is cancelled, `exec` passes it on to the command, waits for it to stop and deletes the worktree. It keeps the worktree if the command had committed something, and exits 143 either way.
 - Exits with the command's exit code, or 1 if a worktree step failed. Reports go to stderr, so stdout is the command's own.
 - For Snakemake, use [snakemake-executor-plugin-worktree](https://github.com/just-meng/snakemake-executor-plugin-worktree) rather than `exec` in the rules. Snakemake deletes a rule's stale outputs in the directory its job runs in. With `exec` inside a rule that's the main checkout, and the job's worktree, checked out from HEAD, still has the old outputs.
 

@@ -2,6 +2,12 @@
 
 User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/cli.md).
 
+## Unreleased
+
+### Fixed
+
+- `exec` deletes its worktree when it's sent SIGTERM, as Snakemake sends it to every running job when a run is cancelled. Each cancelled job left its worktree behind in `<git-dir>/worktree-exec/`. A worktree whose command had committed something is still kept.
+
 ## 0.6.0 (2026-12-04)
 
 ### Changed

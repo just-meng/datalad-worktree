@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -116,3 +119,42 @@ def test_no_command_is_an_error(superds: dict, front_end: str):
         ))
         assert [r["status"] for r in results] == ["error"]
     assert _exec_worktrees(main) == []
+
+
+@pytest.mark.parametrize("to_group", [True, False], ids=["group", "process"])
+@pytest.mark.parametrize("committed", [False, True], ids=["nothing", "committed"])
+def test_terminated_job_deletes_its_worktree(
+    superds: dict, tmp_path: Path, to_group: bool, committed: bool,
+):
+    """
+    Snakemake cancels a job, on Ctrl-C for one, with SIGTERM to its process
+    group. The worktree is deleted then, unless the command had committed
+    something, which delete refuses to discard. A SIGTERM sent to exec
+    alone is passed on to the command, which would otherwise run on.
+    """
+    main = superds["super"]
+    head_before = _git(main, "rev-parse", "HEAD")
+    started = tmp_path / "started"
+    commit = "git commit -q --allow-empty -m partial; " if committed else ""
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "datalad_worktree", "exec", "--",
+         "sh", "-c", f"{commit}touch {started}; exec sleep 60"],
+        cwd=main, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    for _ in range(600):
+        if started.exists() or proc.poll() is not None:
+            break
+        time.sleep(0.1)
+    assert started.exists(), proc.communicate()[0]
+
+    if to_group:
+        os.killpg(proc.pid, signal.SIGTERM)
+    else:
+        proc.send_signal(signal.SIGTERM)
+    output = proc.communicate(timeout=30)[0]
+
+    assert proc.returncode == 128 + signal.SIGTERM, output
+    assert len(_exec_worktrees(main)) == committed, output
+    assert bool(_git(main, "branch", "--list", "exec-*")) == committed
+    assert _git(main, "rev-parse", "HEAD") == head_before
