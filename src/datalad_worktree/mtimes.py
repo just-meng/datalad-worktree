@@ -190,18 +190,25 @@ def unlocked_annex_paths(
     }
 
 
-def dirty_paths(repo_path: Path) -> set[str]:
+def dirty_paths(repo_path: Path, paths: list[str] | None = None) -> set[str]:
     """
     Tracked paths whose working-tree content differs from HEAD.
+
+    Only among ``paths``, if given: ``git status`` then refreshes only those
+    entries of the index, not every tracked file's.
 
     Their mtimes describe content the worktree does not have, so they must
     not be copied. OID matching alone does not catch this: a file modified
     in the working tree still has the *committed* blob that the worktree
     checked out.
     """
-    result = git(
-        repo_path,
-        "status", "--porcelain", "-z", "-uno", "--ignore-submodules=all",
+    if paths == []:
+        return set()
+    result = subprocess.run(
+        ["git", "-C", str(repo_path), "status", "--porcelain", "-z", "-uno",
+         "--ignore-submodules=all",
+         *(["--pathspec-from-file=-", "--pathspec-file-nul"] if paths else [])],
+        input="\0".join(paths or []), capture_output=True, text=True,
     )
     if result.returncode != 0:
         logger.debug("status failed in %s: %s", repo_path, result.stderr.strip())
@@ -223,7 +230,9 @@ def dirty_paths(repo_path: Path) -> set[str]:
     return dirty
 
 
-def shared_paths(reference: Path, worktree: Path) -> tuple[list[str], list[str]]:
+def shared_paths(
+    reference: Path, worktree: Path, changed_since: int | None = None,
+) -> tuple[list[str], list[str]]:
     """
     ``(files, dirs)`` whose state can be carried from ``reference`` to ``worktree``.
 
@@ -242,6 +251,11 @@ def shared_paths(reference: Path, worktree: Path) -> tuple[list[str], list[str]]
     directory alone, so its state vouches for everything inside. Directories
     are listed deepest first, and the root is excluded: it holds a ``.git``
     file and subdataset mounts the reference root does not.
+
+    With ``changed_since`` (ns), only files whose mtime in ``reference`` is
+    later than that are considered: what a job wrote into a worktree checked
+    out without mtimes. Every other file then keeps its mtime, and taints
+    its directories, and only these few are checked for local changes.
     """
     ref_entries = _tracked_entries(reference)
     if not ref_entries:
@@ -249,12 +263,18 @@ def shared_paths(reference: Path, worktree: Path) -> tuple[list[str], list[str]]
 
     ref_blobs = {path: oid for _mode, oid, _size, path in ref_entries}
     wt_blobs = {path: oid for _mode, oid, _size, path in _tracked_entries(worktree)}
-    dirty = dirty_paths(reference) | dirty_paths(worktree)
+    candidates = ref_entries
+    if changed_since is not None:
+        ref = os.fspath(reference)
+        candidates = [e for e in ref_entries
+                      if _mtime_ns(f"{ref}/{e[3]}") > changed_since]
+    paths = None if changed_since is None else [e[3] for e in candidates]
+    dirty = dirty_paths(reference, paths) | dirty_paths(worktree, paths)
     # Same blob on both sides, so the reference's lock state is the worktree's.
-    unlocked = unlocked_annex_paths(reference, ref_entries)
+    unlocked = unlocked_annex_paths(reference, candidates)
 
     identical = {
-        path for path, oid in ref_blobs.items()
+        path for _mode, oid, _size, path in candidates
         if path not in dirty and wt_blobs.get(path) == oid
     }
     files = sorted(identical - unlocked)
@@ -262,6 +282,13 @@ def shared_paths(reference: Path, worktree: Path) -> tuple[list[str], list[str]]
     tainted = set(parent_dirs((ref_blobs.keys() | wt_blobs.keys()) - identical))
     dirs = [d for d in parent_dirs(identical) if d not in tainted]
     return files, dirs
+
+
+def _mtime_ns(path: str) -> int:
+    try:
+        return os.lstat(path).st_mtime_ns
+    except OSError:
+        return 0
 
 
 def parent_dirs(paths: Iterable[str]) -> list[str]:
@@ -375,7 +402,9 @@ def _snakemake_records(reference: Path, worktree: Path, shared: set[str]) -> lis
     return selected
 
 
-def copy_mtimes(reference: Path, worktree: Path) -> dict[str, int]:
+def copy_mtimes(
+    reference: Path, worktree: Path, changed_since: int | None = None,
+) -> dict[str, int]:
     """
     Carry the state a make-style pipeline reads from one working tree to another.
 
@@ -394,7 +423,7 @@ def copy_mtimes(reference: Path, worktree: Path) -> dict[str, int]:
     if os.utime not in os.supports_follow_symlinks:
         raise OSError("os.utime does not support follow_symlinks on this platform")
 
-    files, dirs = shared_paths(reference, worktree)
+    files, dirs = shared_paths(reference, worktree, changed_since)
     steps = [
         ("snakemake records", _copy,
          _snakemake_records(reference, worktree, {*files, *dirs})),
@@ -416,6 +445,7 @@ def sync_dataset(
     source: Path,
     worktree_path: Path,
     branch: str,
+    changed_since: int | None = None,
 ) -> Iterator[WorktreeReport]:
     """Copy mtimes into one working tree and report the result."""
     def report(result: WorktreeResult, message: str) -> WorktreeReport:
@@ -429,7 +459,7 @@ def sync_dataset(
         )
 
     try:
-        counts = copy_mtimes(source, worktree_path)
+        counts = copy_mtimes(source, worktree_path, changed_since)
     except OSError as error:
         yield report(WorktreeResult.FAILED, str(error))
         return

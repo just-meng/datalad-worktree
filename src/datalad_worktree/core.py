@@ -24,6 +24,7 @@ class WorktreeResult(Enum):
     SKIPPED_NOT_GIT_REPO = auto()
     SKIPPED_DRY_RUN = auto()
     SKIPPED_NO_WORKTREE = auto()   # delete: no worktree found at path/branch
+    SKIPPED_IN_USE = auto()        # delete --exec: the worktree's job is running
     SKIPPED_CONTAINER = auto()     # add: container left unconfigured (see message)
     SKIPPED_UP_TO_DATE = auto()    # fetch: nothing in the worktree to bring in
     CONFIGURED = auto()            # add: container bind-mount config written
@@ -40,6 +41,7 @@ SKIPPED_RESULTS = frozenset({
     WorktreeResult.SKIPPED_NOT_GIT_REPO,
     WorktreeResult.SKIPPED_DRY_RUN,
     WorktreeResult.SKIPPED_NO_WORKTREE,
+    WorktreeResult.SKIPPED_IN_USE,
     WorktreeResult.SKIPPED_CONTAINER,
     WorktreeResult.SKIPPED_UP_TO_DATE,
 })

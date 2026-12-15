@@ -133,7 +133,7 @@ def summary(
         skips = (WorktreeResult.SKIPPED_NOT_INSTALLED, WorktreeResult.SKIPPED_NOT_GIT_REPO)
     else:
         verb, done = "deleted", WorktreeResult.DELETED
-        skips = (WorktreeResult.SKIPPED_NO_WORKTREE,)
+        skips = (WorktreeResult.SKIPPED_NO_WORKTREE, WorktreeResult.SKIPPED_IN_USE)
     if dry_run:
         line = f"{count(WorktreeResult.SKIPPED_DRY_RUN, message=f'would {verb[:-1]}')} " \
                f"would be {verb}"
@@ -264,8 +264,13 @@ def build_parser():
         help="delete nested worktrees by path or branch name",
     )
     del_p.add_argument(
-        "target",
+        "target", nargs="?",
         help="worktree path or branch name to delete",
+    )
+    del_p.add_argument(
+        "--exec", action="store_true", default=False,
+        help="delete instead every worktree exec left behind, except a "
+             "running job's",
     )
     del_p.add_argument(
         "-n", "--dry-run", action="store_true", default=False,
@@ -348,14 +353,16 @@ def _cmd_fetch(args) -> int:
 
 def _cmd_delete(args) -> int:
     from datalad_worktree.delete import delete_nested_worktrees
+    from datalad_worktree.exec_cmd import delete_exec_worktrees
 
-    return _drive("delete", delete_nested_worktrees(
-        superds_path=(args.dataset or Path.cwd()).resolve(),
-        target=args.target,
-        delete_branch=not args.keep_branch,
-        force=args.force,
-        dry_run=args.dry_run,
-    ), args.dry_run, None)
+    if (args.target is None) != args.exec:
+        return _error(ValueError("give either a target or --exec"))
+    superds = (args.dataset or Path.cwd()).resolve()
+    options = dict(delete_branch=not args.keep_branch, force=args.force,
+                   dry_run=args.dry_run)
+    return _drive("delete", delete_exec_worktrees(superds, **options) if args.exec
+                  else delete_nested_worktrees(superds, args.target, **options),
+                  args.dry_run, None)
 
 
 def _cmd_list(args) -> int:

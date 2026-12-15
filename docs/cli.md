@@ -118,12 +118,14 @@ worktree exec [-d <dataset>] -- <command...>
 worktree exec -- datalad run --explicit -o out.dat "make out.dat"
 ```
 
-Runs one command in a throwaway worktree and brings its results home, so that several `datalad run` jobs can run at once. In one checkout they would race on the index and on HEAD.
+Runs one command in a worktree of its own and brings its results home, so that several `datalad run` jobs can run at once. In one checkout they would race on the index and on HEAD.
 
-- Creates nested worktrees on a new branch `exec-<id>` in `<git-dir>/worktree-exec/`, runs the command at their root, fetches its commits and deletes the worktrees.
-- The worktree is checked out from HEAD. Uncommitted changes in the main checkout don't reach the command.
-- Only creating, fetching and deleting are serialized, by a lock in the git dir. The command runs in parallel with other `exec`s.
-- If the command fails, or its results can't be fetched, the worktree is kept and its path logged. `worktree delete <path>` removes it.
+- Takes a free worktree from a pool in `<git-dir>/worktree-exec/`, nested worktrees on a branch `pool-<n>`, creating one if none is free. It resets the worktree to what each dataset has checked out, runs the command at its root, fetches its commits, and returns the worktree to the pool. The pool grows to the number of jobs that ran at once.
+- The worktree is set to HEAD, and cleaned of the previous job's untracked files. Ignored files, such as a uv environment, stay for the next job. Uncommitted changes in the main checkout don't reach the command.
+- The worktree gets no mtimes from the main checkout: everything in it is as new as its checkout. Afterwards, `exec` copies back only the mtimes of the files the command wrote, so a byte-identical output still looks fresh in the main checkout, and nothing else changes there. Snakemake's job process, which the executor plugin runs here, is forced to run its one job and doesn't need them.
+- Only preparing the worktree and fetching are serialized, by a lock in the git dir. The command runs in parallel with other `exec`s.
+- If the command fails, or its results can't be fetched, the worktree is kept, its path logged, and it leaves the pool (`pool-<n>.failed`). `worktree delete <path>` removes it. `worktree delete --exec` removes the whole pool, except worktrees in use.
+- Sent SIGTERM, as Snakemake sends it when a run is cancelled, `exec` passes it on to the command, waits for it to stop and returns the worktree to the pool. It keeps the worktree if the command had committed something, and exits 143 either way.
 - Exits with the command's exit code, or 1 if a worktree step failed. Reports go to stderr, so stdout is the command's own.
 - For Snakemake, use [snakemake-executor-plugin-worktree](https://github.com/just-meng/snakemake-executor-plugin-worktree) rather than `exec` in the rules. Snakemake deletes a rule's stale outputs in the directory its job runs in. With `exec` inside a rule that's the main checkout, and the job's worktree, checked out from HEAD, still has the old outputs.
 
@@ -131,8 +133,10 @@ Runs one command in a throwaway worktree and brings its results home, so that se
 
 ```
 worktree delete <target> [options]
+worktree delete --exec [options]
 
   <target>                  worktree path or branch name
+  --exec                    every worktree `exec` left behind instead
 
   -n, --dry-run             show what would be deleted, refusals included
   --keep-branch             keep the branch, and with it any commits the
@@ -148,6 +152,7 @@ Deletes the worktree in every dataset, deepest first. It does not ask for confir
 - Before deleting anything, `delete` checks every worktree. Unless `-f`, it refuses and deletes nothing if any worktree has commits the main checkout lacks. With `--keep-branch` these are kept on the branch, so only a worktree with a detached HEAD is refused for them.
 - It refuses, even with `-f`, a target that is not a worktree this dataset may delete. See [What `add` and `delete` may touch](#what-add-and-delete-may-touch).
 - `-n` runs the same checks and stops, so it never promises a deletion the real run refuses.
+- `--exec` deletes every worktree `exec` left behind: a failed job's, or one killed before it could clean up. Each is deleted as `delete <path>` would delete it, so a job's commits need `-f`. A running job's worktree is skipped: each job holds a lock on its worktree for as long as it runs, and the kernel releases it however the job ends. A job started by `exec` before 0.7.0 holds no such lock, so let those finish first.
 
 ## What `add` and `delete` may touch
 

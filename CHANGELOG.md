@@ -2,6 +2,21 @@
 
 User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/cli.md).
 
+## 0.7.0 (2026-12-15)
+
+### Added
+
+- `delete --exec` deletes every worktree `exec` left behind, such as a failed job's, and skips a running job's. Deleting them meant one `delete` per worktree, and nothing told a running job's worktree from a leftover.
+
+### Changed
+
+- `exec` reuses its worktrees, from a pool in `<git-dir>/worktree-exec/`, instead of creating and deleting one per job. Checking out the 41k-file hierarchy for every job, under the lock all jobs share, was what remained of the queuing: 64 jobs of 8 s at `-j 16` went from 248.8 s to 58.6 s with the pool in place, 95.7 s on a first run that creates it, against 537.5 s serially. A failed job's worktree leaves the pool and is kept for inspection, as before.
+- `exec` checks out a job's worktree without copying mtimes into it, and afterwards copies back only the mtimes of the files the job wrote, not of every file. Both steps run under the lock all jobs share; stamping 41k files in each was most of the 10.6 s each job held it, so parallel jobs mostly queued: 174 Snakemake jobs at `-j 16` took 28.7 min. A job's Snakemake process is forced to run its one job and doesn't need them.
+
+### Fixed
+
+- `exec` deletes its worktree when it's sent SIGTERM, as Snakemake sends it to every running job when a run is cancelled. Each cancelled job left its worktree behind in `<git-dir>/worktree-exec/`. A worktree whose command had committed something is still kept.
+
 ## 0.6.0 (2026-12-04)
 
 ### Changed

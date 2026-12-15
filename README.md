@@ -42,7 +42,7 @@ Each is on branch `runs`, starting from that dataset's current state, even if `r
 
 ## Parallel jobs: `worktree exec`
 
-`datalad run` jobs can't run in parallel in one checkout. Two commits collide on git's index lock, and `datalad run` mistakes another job's commit for one its own command made, because HEAD moved while it ran. `worktree exec -- <command>` gives a job a throwaway worktree of its own. It creates the worktree, runs the command there, fetches the results and deletes the worktree. Only creating, fetching and deleting take a lock, so the commands run in parallel. A failed job's worktree is kept in `.git/worktree-exec/` for inspection.
+`datalad run` jobs can't run in parallel in one checkout. Two commits collide on git's index lock, and `datalad run` mistakes another job's commit for one its own command made, because HEAD moved while it ran. `worktree exec -- <command>` gives a job a worktree of its own, from a pool in `.git/worktree-exec/`. It resets the worktree to HEAD, runs the command there, fetches the results and returns the worktree to the pool. Only preparing the worktree and fetching take a lock, so the commands run in parallel. A failed job's worktree is kept for inspection, out of the pool.
 
 With Snakemake, use it through the executor plugin [snakemake-executor-plugin-worktree](https://github.com/just-meng/snakemake-executor-plugin-worktree), not in the rules. The plugin runs each job's own Snakemake process inside the job's worktree. Snakemake then deletes stale outputs there, as it would in place, and your rules stay plain `datalad run`:
 
@@ -85,7 +85,7 @@ uv sync         # --dev for the test suite
 worktree add <branch> <worktree-path>   # create nested worktrees
 worktree fetch [target]                 # bring commits and mtimes into the checkout you stand in
 worktree delete <target>                # remove worktrees, deepest-first
-worktree exec -- <command>              # run a command in a throwaway worktree, fetch, delete
+worktree exec -- <command>              # run a command in a pooled worktree, fetch
 worktree list                           # show worktrees across the hierarchy (also the default)
 worktree <branch>                       # print the worktree's path: cd (worktree runs)
 ```
