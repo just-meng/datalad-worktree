@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import signal
 import subprocess
@@ -173,6 +174,7 @@ def test_delete_exec_deletes_what_exec_left_behind(
     `delete --exec` deletes the worktrees of failed or killed jobs, leaves a
     running job's alone, and, like `delete`, deletes one whose job committed
     something only with -f. Worktrees not made by exec aren't its business.
+    Locks and marks whose worktree is gone go too, unless a job holds the lock.
     """
     main = superds["super"]
     assert main_cli(["exec", "-d", str(main), "--", "sh", "-c", "exit 3"]) == 3
@@ -198,7 +200,19 @@ def test_delete_exec_deletes_what_exec_left_behind(
         busy = next(p for p in _exec_worktrees(main)
                     if p not in (failed, committed, other))
 
+        exec_dir = failed.parent
+        orphans = [exec_dir / "pool-90.lock", exec_dir / "pool-91.failed"]
+        for orphan in orphans:
+            orphan.touch()
+        held = open(exec_dir / "pool-92.lock", "a")
+        fcntl.flock(held, fcntl.LOCK_EX)
+
         rc = main_cli(["delete", "--exec", "-d", str(main)] + ["-f"] * force)
+
+        held.close()
+        assert not any(o.exists() for o in orphans)
+        assert (exec_dir / "pool-92.lock").exists()
+        assert busy.with_name(f"{busy.name}.lock").exists()
 
         assert running.poll() is None
         kept = [committed, other, busy] if not force else [other, busy]

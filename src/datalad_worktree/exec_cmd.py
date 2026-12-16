@@ -31,7 +31,7 @@ import os
 import signal
 import subprocess
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from datalad_worktree.add import create_nested_worktrees
@@ -260,3 +260,12 @@ def delete_exec_worktrees(
             if not entry.path.exists():
                 _job_lock(entry.path).unlink(missing_ok=True)
                 _failed_mark(entry.path).unlink(missing_ok=True)
+        # Locks and marks whose worktree is gone: a slot claimed but never
+        # made, or a worktree deleted some other way. A held lock is a job
+        # making its slot, which can only start once we let go.
+        for stale in sorted([*exec_dir.glob("*.lock"), *exec_dir.glob("*.failed")]):
+            if stale.with_suffix("").exists() or dry_run:
+                continue
+            with _locked(stale, wait=False) if stale.suffix == ".lock" else nullcontext(True) as free:
+                if free:
+                    stale.unlink(missing_ok=True)

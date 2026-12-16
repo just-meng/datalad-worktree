@@ -2,6 +2,12 @@
 
 User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/cli.md).
 
+## Unreleased
+
+### Fixed
+
+- `delete --exec` also removes the `pool-<n>.lock` and `pool-<n>.failed` files left without a worktree, such as a slot claimed while a run was being stopped, and keeps a lock a starting job holds. They piled up in `<git-dir>/worktree-exec/`, since only a worktree's own files went with it.
+
 ## 0.7.0 (2026-12-15)
 
 ### Added
