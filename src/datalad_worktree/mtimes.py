@@ -317,9 +317,19 @@ def _stamp(source: str, target: str) -> bool:
 
     Either side may be missing -- a worktree checked out from another ref,
     a reference file dropped by ``datalad drop`` -- which is not an error.
+
+    A target whose mtime already matches is left alone. ``utime`` sets the
+    ctime to now even when the times it writes are unchanged, and git's index
+    checks ctime, so every regular file stamped would be hashed again by the
+    next ``git status`` -- through git-annex's clean filter where
+    ``* filter=annex`` is set. Measured after a ``fetch`` that had re-stamped
+    565 unchanged regular files: 73.6 s for that ``git status``, against 0.0 s
+    in the checkout they came from.
     """
     try:
         st = os.lstat(source)
+        if os.lstat(target).st_mtime_ns == st.st_mtime_ns:
+            return True
         os.utime(
             target,
             ns=(st.st_atime_ns, st.st_mtime_ns),

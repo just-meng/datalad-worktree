@@ -2,6 +2,12 @@
 
 User-facing changes per release. Behaviour is documented in [docs/cli.md](docs/cli.md).
 
+## Unreleased
+
+### Fixed
+
+- `add` and `fetch` leave a file alone when its mtime already matches. Re-stamping it anyway moved its ctime, which git's index checks, so the next `git status` hashed every regular file again, through git-annex's clean filter under `* filter=annex`: 73.6 s in one subdataset after a `fetch`, against 0.0 s in the checkout it came from.
+
 ## 0.7.1 (2026-12-17)
 
 ### Fixed

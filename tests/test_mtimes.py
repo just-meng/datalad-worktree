@@ -208,6 +208,23 @@ class TestCreateNestedWorktreesMtimes:
         assert os.lstat(worktree / "results").st_mtime_ns == \
             os.lstat(main / "results").st_mtime_ns
 
+    def test_restamping_matching_mtimes_leaves_ctime_alone(self, pipeline_ds: dict):
+        """
+        A second copy must not touch what already matches.
+
+        ``utime`` moves the ctime even when it writes the same times, and git's
+        index checks ctime, so the next ``git status`` re-hashed every regular
+        file (73.6 s on one dataset with ``* filter=annex``).
+        """
+        worktree = _add(pipeline_ds, "wt", "feat/mtimes")
+        rels = ("out.txt", "results/table.csv", "code/script.py", "results")
+        before = {rel: os.lstat(worktree / rel).st_ctime_ns for rel in rels}
+
+        for ds in (".", "code"):
+            copy_mtimes(pipeline_ds["super"] / ds, worktree / ds)
+
+        assert {rel: os.lstat(worktree / rel).st_ctime_ns for rel in rels} == before
+
     def test_ordering_is_inverted_without_the_fix(self, pipeline_ds: dict):
         """The negative control -- without this, the test above proves nothing."""
         worktree = _add(pipeline_ds, "wt", "feat/mtimes", preserve_mtimes=False)
